@@ -259,6 +259,10 @@
       t.textContent = String(input.description || ''); t.title = String(input.prompt || '');
       const body = document.createElement('div'); body.className = 'agent-body';
       d.appendChild(body); d.open = true;
+      d.toolUseId = msg.toolUseId;
+      const ask = document.createElement('button'); ask.className = 'ask-btn'; ask.textContent = 'Ask';
+      ask.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openAsk(d); };   // never toggles the row
+      d.querySelector('summary').appendChild(ask);
     } else if (name === 'Edit' || name === 'Write' || name === 'MultiEdit') {
       d.appendChild(editDiff(name, input));   // red/green line diff, not raw JSON (P04-S02)
       setMeta(d, toolMeta(name, input));
@@ -282,6 +286,48 @@
     el.appendChild(d);
     toolEls.set(msg.toolUseId, d);
     scroll();
+  }
+  // Ask (P27-S04, §Agent ask): a one-shot question about an agent row, answered host-side from the
+  // agent's own log. `asking` outlives toolEls' per-turn drop, so a late answer still finds its row.
+  const ASK_Q = 'What is this agent doing right now, and how far along is it?';
+  const asking = new Map();   // toolUseId -> agent row with its one ask in flight
+  function askBox(d) {
+    let box = d.querySelector(':scope > .ask');
+    if (box) return box;
+    box = document.createElement('div'); box.className = 'ask';
+    box.innerHTML = '<div class="ask-answers"></div><div class="ask-line"><input class="ask-input">'
+      + '<button class="ask-send">Send</button></div><div class="ask-wait" hidden>Asking…</div>';
+    const inp = box.querySelector('.ask-input');
+    box.querySelector('.ask-send').onclick = () => sendAsk(d);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); sendAsk(d); } };
+    d.appendChild(box);
+    return box;
+  }
+  function openAsk(d) {
+    if (asking.has(d.toolUseId)) return;
+    const box = askBox(d), inp = box.querySelector('.ask-input');
+    d.open = true; box.querySelector('.ask-line').hidden = false;
+    inp.value = ASK_Q; inp.focus(); inp.select();
+  }
+  function sendAsk(d) {
+    if (asking.has(d.toolUseId)) return;
+    const box = askBox(d), question = box.querySelector('.ask-input').value.trim() || ASK_Q;
+    asking.set(d.toolUseId, d);
+    d.querySelector('.ask-btn').setAttribute('aria-disabled', 'true');   // not .disabled: its click must still reach the toggle guard
+    box.querySelector('.ask-line').hidden = true; box.querySelector('.ask-wait').hidden = false;
+    vscode.postMessage({ type: 'askAgent', toolUseId: d.toolUseId, question });
+  }
+  function agentAnswer(m) {
+    const d = asking.get(m.toolUseId);
+    if (!d) return;
+    asking.delete(m.toolUseId);
+    const box = askBox(d), a = document.createElement('div');
+    box.querySelector('.ask-wait').hidden = true; d.querySelector('.ask-btn').removeAttribute('aria-disabled');
+    a.className = 'ask-answer' + (m.error ? ' err' : '');
+    if (m.error || !window.renderMarkdown) a.textContent = m.error || m.text;   // error text is final (§Agent ask)
+    else { a.appendChild(window.renderMarkdown(m.text)); addCopyButtons(a); }
+    box.querySelector('.ask-answers').appendChild(a);                            // newest last; earlier stay
+    d.open = true; scroll();
   }
   // The first meaningful input value for a collapsed tool row: file path or command, else first string (P04-S03).
   function toolTarget(input) {
@@ -576,6 +622,7 @@
       // workspace — which never sends one — has no presence element in the DOM at all.
       case 'presence': renderPresence(presenceSlot(), d.peers); break;
       case 'lanes': renderLanes(d); break; // P26-S06: only a laned project is ever sent one
+      case 'agentAnswer': agentAnswer(d); break; // P27-S04: the Ask button's reply
     }
   });
 
@@ -745,6 +792,7 @@
     '- **Settings (gear)** — edit the pause limits, poll cadence and run caps in-panel (see below). The presence settings live in VS Code Settings instead.',
     '- **Send** — send a message, or answer a step\'s question.',
     '- The line above the input shows when Claude is working (`✻ Working · 12s`) and how many agents a step has running.',
+    "- **Ask** (on any agent row) — asks what that agent is doing right now. A quick Haiku query reads the agent's own log and answers under the row; it never interrupts the step or the agent, and works with or without a run going.",
     '',
     '## Usage meter & pause limits',
     '',

@@ -144,4 +144,10 @@ async function askAgent({ cwd, toolUseId, question }, deps = {}) {
   }
 }
 
-module.exports = { findAgentLog, agentDigest, askAgent, projectFolder, hash36, NOT_FOUND, INSTRUCTION };
+// P27-S04: the host half of the panel's Ask button — askAgent message in, agentAnswer message out.
+// Lives here, not in extension.js, so it is testable without vscode. Never touches the runner.
+async function answerAsk({ toolUseId, question }, cwd, post, deps) {
+  post({ kind: 'agentAnswer', toolUseId, ...await askAgent({ cwd, toolUseId, question }, deps) });
+}
+
+module.exports = { findAgentLog, agentDigest, askAgent, answerAsk, projectFolder, hash36, NOT_FOUND, INSTRUCTION };

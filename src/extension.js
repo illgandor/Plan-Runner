@@ -16,6 +16,7 @@ const updater = require('./updater');
 const { UsageService, resetText } = require('./usage');
 const { startPresence, runState, claimStep } = require('./presence');
 const { laneRefresher, LANE_REFRESH_MS } = require('./lanes');
+const { answerAsk } = require('./agent-ask');
 
 // Capability lists live in engine.js (single source of truth). caps() gives the SELECTED
 // engine's models/efforts/permissionModes so the dropdowns and validation re-skin per engine.
@@ -415,6 +416,9 @@ async function onMessage(m) {
       catch { post({ kind: 'info', text: `Could not open ${raw}.` }); }
       break;
     }
+    case 'askAgent':   // P27-S04 (§Agent ask, D-120): a separate one-shot query — never the runner, run or not
+      answerAsk(m, p && p.path, post);
+      break;
     case 'permission':
       session.resolvePermission({ requestId: m.requestId, decision: m.decision });
       break;

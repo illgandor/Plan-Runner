@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { findAgentLog, agentDigest, askAgent, projectFolder, hash36, NOT_FOUND } = require('../src/agent-ask');
+const { findAgentLog, agentDigest, askAgent, answerAsk, projectFolder, hash36, NOT_FOUND } = require('../src/agent-ask');
 
 const CWD = 'C:\\Users\\me\\My Project';
 const j = (o) => JSON.stringify(o);
@@ -153,4 +153,22 @@ test('askAgent: not found, a thrown query and a failed result all return {error}
 test('the module writes no file', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'agent-ask.js'), 'utf8');
   assert.ok(!/\b(writeFile|appendFile|mkdir|rename|unlink|rmSync|rm\(|copyFile|cpSync|createWriteStream)/.test(src));
+});
+
+test('answerAsk (P27-S04 host handler) posts agentAnswer for success, not-found and a thrown query', async () => {
+  const root = fixture();
+  const posted = [];
+  const post = (m) => posted.push(m);
+  const ok = fakeQuery([{ type: 'result', subtype: 'success', result: 'Counting.' }], []);
+  await answerAsk({ toolUseId: 'toolu_N', question: 'q' }, CWD, post, { root, findClaude: () => null, query: ok });
+  await answerAsk({ toolUseId: 'nope', question: 'q' }, CWD, post, { root, query: ok });
+  const boom = () => { throw new Error('spawn failed'); };
+  await answerAsk({ toolUseId: 'toolu_N', question: 'q' }, CWD, post, { root, findClaude: () => null, query: boom });
+  await answerAsk({ toolUseId: 'toolu_N', question: 'q' }, null, post, { root, query: ok });   // no workspace
+  assert.deepStrictEqual(posted, [
+    { kind: 'agentAnswer', toolUseId: 'toolu_N', text: 'Counting.' },
+    { kind: 'agentAnswer', toolUseId: 'nope', error: NOT_FOUND },
+    { kind: 'agentAnswer', toolUseId: 'toolu_N', error: 'Ask failed: spawn failed' },
+    { kind: 'agentAnswer', toolUseId: 'toolu_N', error: NOT_FOUND },
+  ]);
 });

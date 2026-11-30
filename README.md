@@ -91,6 +91,12 @@ tool results render as **sanitized markdown** — code blocks and **diffs** are 
 the editor's own diff theme; long tool output collapses behind a **show more**. The line above
 the input shows when Claude is working and how many agents a step has running.
 
+**Ask an agent.** Every agent row has an **Ask** button. It opens a one-line box prefilled with
+"What is this agent doing right now, and how far along is it?"; **Send** runs a separate one-shot
+Haiku query over that agent's own log (read-only, from Claude Code's projects folder) and shows the
+answer under the row. It never interrupts the step or the agent and never touches the step's
+session, so it works mid-run, after a run, and on an agent the step is blocked waiting for.
+
 ### Run controls
 
 - **Stop after step** — the run toggle, graceful: finishes the current step, then halts cleanly.
