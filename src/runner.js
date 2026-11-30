@@ -256,6 +256,7 @@ class Runner extends EventEmitter {
     this.running = false;
     this.stopRequested = false;
     this.needsYou = false;
+    this.ownerReplied = false; // the owner answered during this step → no `unfinished` step-up (§Owner reply)
     this.currentStep = null;
     this.stepsRun = 0;
     this._gen = 0;
@@ -504,6 +505,7 @@ class Runner extends EventEmitter {
       if (this._advancedPlan) return this._finish('done', `Plan complete (${next})`);
       this._advancedPlan = true;
       this._retries = 0; // fresh close-out → fresh error-retry budget (retries re-enter _runMasterPlan directly)
+      this.ownerReplied = false;
       return this._runMasterPlan();
     }
     this._adaptive = this._readAdaptive(next); // before the gate, so it asks about THIS step's model
@@ -578,6 +580,7 @@ class Runner extends EventEmitter {
     this.paused = false;
     this._advancedPlan = false; // a real step to run → reset the master-plan-once guard
     this._retries = 0;          // fresh step off the loop → fresh error-retry budget
+    this.ownerReplied = false;  // a new step: nobody has replied in it yet (§Owner reply)
     this._stepStartedAtMs = this.now(); // true step start (retries reuse it, so the ledger spans them)
     this._lastResult = null;
     const sig = this._diagnose(stepId);
@@ -763,7 +766,8 @@ class Runner extends EventEmitter {
       this._retries = 0;
       return this._startSession(stepId, this._stepPrompt(), null);
     }
-    if (!isError && !this._needsOwner() && this._stepUp(stepId, 'unfinished')) {
+    // §Owner reply (D-119): once the owner replied in this step, a clean end waits on them instead.
+    if (!isError && !this.ownerReplied && !this._needsOwner() && this._stepUp(stepId, 'unfinished')) {
       const id = this._provider.currentSessionId(this.id);
       this._provider.stop(this.id);
       return this._startSession(stepId, adaptive.ESCALATE_PROMPT, id);
@@ -950,6 +954,7 @@ ${this._lastText}`);
   // turn-end (its own wrapper) stays matched too.
   answer(text) {
     this.needsYou = false;
+    this.ownerReplied = true; // §Owner reply: no `unfinished` step-up for the rest of this step
     clearTimeout(this._finalizeTimer); // typing during the settle window holds it & continues the session
     this.finalizing = false;
     // A composer send while paused is an explicit resume (D-027): clear the holds so the follow-up

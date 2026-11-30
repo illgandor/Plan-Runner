@@ -79,7 +79,9 @@ errors out, ends without finishing, or is stuck, Plan Runner retries it **one ti
 Sonnet → Opus → Fable (Codex tops out at its Opus equivalent) — before it stops for you.
 Owner-gated steps never escalate, and neither does a step whose last turn ends on a line starting
 `NEEDS OWNER:` — every step's prompt tells the session that rule, so a deliberate stop waits for
-you instead of costing a turn on the next tier.
+you instead of costing a turn on the next tier. Once you reply during a step (`answer()` sets
+`ownerReplied`), a turn that then ends without finishing waits on you for the rest of that step —
+it is never handed to the next tier as `unfinished`.
 
 ## Panel features
 

@@ -338,3 +338,67 @@ test('a restart resumes at reachedTier and still counts the escalations already 
   assert.equal(calls[0].options.model, 'opus[1m]');
   assert.equal(r.ledger.find((x) => x.outcome === 'done').escalations, 1);
 });
+
+// ---- P27-S01: an owner reply holds the step (D-119, CONTRACTS §Owner reply, research 14 §1) ----
+
+// Like drive(), but the owner replies once the first turn has come to rest. `reply` scripts the reply
+// turn: 'idle' ends it clean with the pointer unchanged, 'error' errors it, 'advance' moves NEXT on.
+function driveReply(t, p, script, reply) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const stub = stubProviders(script);
+  for (const mod of [session, codex]) {
+    mod.chat = (args, hooks) => {
+      stub.calls.push({ kind: 'chat', prompt: args.prompt, options: args.options });
+      if (reply === 'advance') fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: P05-S04\n');
+      hooks.send('session:message', { msg: reply === 'error' ? { type: 'error' } : { type: 'result', text: '' } });
+    };
+  }
+  try {
+    const r = runner(p);
+    const statuses = [];
+    r.on('status', (s) => statuses.push(s));
+    r.start();
+    for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+    assert.ok(r.needsYou, 'the first turn stopped for the owner');
+    r.answer('explain the issues to me so I can decide');
+    for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+    const ups = r.ledger.filter((x) => x.kind === 'escalation');
+    return { r, calls: stub.calls, statuses, ups };
+  } finally { stub.restore(); t.mock.timers.reset(); }
+}
+
+for (const engine of ['claude', 'codex']) {
+  test(`(a) owner reply (${engine}): NEEDS OWNER, a reply, a clean end → needs-you, no escalation`, (t) => {
+    const { r, calls, statuses, ups } = driveReply(t, tempProject(engine, SONNET), ['owner'], 'idle');
+    assert.deepEqual(calls.map((c) => c.kind), ['start', 'chat'], 'no resume onto a new tier');
+    assert.equal(ups.length, 0, 'no escalation record');
+    assert.ok(r.needsYou);
+    assert.equal(r.ownerReplied, true);
+    assert.equal(statuses[statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
+  });
+}
+
+test('(b) no reply: a clean end with the pointer unchanged still steps up `unfinished`', (t) => {
+  const { r, ups } = drive(t, tempProject('claude', SONNET), ['idle', 'live']);
+  assert.equal(r.ownerReplied, false);
+  assert.deepEqual(hops(ups), [['sonnet', 'opus', 'unfinished']]);
+});
+
+test('(c) the step after a replied one escalates `unfinished` again — the flag resets per step', (t) => {
+  const p = tempProject('claude', SONNET);
+  fs.appendFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
+    `${HEAD.replace('P05-S03', 'P05-S04')}${SONNET}\nbody\n`);
+  const { r, calls, ups } = driveReply(t, p, ['owner', 'idle', 'live'], 'advance');
+  assert.equal(r.ownerReplied, false);
+  assert.deepEqual(ups.map(({ stepId, reason }) => [stepId, reason]), [['P05-S04', 'unfinished']]);
+  assert.equal(calls[calls.length - 1].prompt, ESCALATE_PROMPT);
+});
+
+test('(d) errored with the budget spent after a reply → today\'s `errored` step-up, flag kept', (t) => {
+  const { r, calls, ups } = driveReply(t, tempProject('claude', SONNET), ['owner', 'error', 'error', 'live'], 'error');
+  assert.deepEqual(hops(ups), [['sonnet', 'opus', 'errored']]);
+  const last = calls[calls.length - 1];
+  assert.equal(last.options.model, 'opus[1m]');
+  assert.equal(last.options.resume, undefined, 'a fresh session, as today');
+  assert.equal(r.ownerReplied, true, 'an error retry or escalation inside the step keeps the flag');
+});
