@@ -87,6 +87,9 @@ Satisfy every Completion-criteria box and the Verify command — no more, no les
    Blockers/Environment; prepend ONE 6-field session entry (`Did / Verified /
    Decisions / Handoff / Next / Notes`); rotate the oldest entry past 3 into
    `planning/archive/` (shard rules: `planning/reference/CONVENTIONS.md`).
+   If the next step cannot start before a known time (a DNS wait, a 72-hour
+   soak), end its pointer with ` · not before <YYYY-MM-DDTHH:MMZ>` (UTC, the Z
+   required) — Plan Runner holds the step until then.
 3. **OWNER_TODO.md:** add any human-only work to `## Open`, tagged with the
    step ID.
 4. **Run `python planning/tools/plan_check.py` — it must exit 0** before you
