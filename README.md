@@ -52,6 +52,9 @@ Runner then executes those steps one fresh context window at a time until the pl
   `[owner-gate: yes]`, the run starts no session: it goes to **needs-you** with "<step> is yours".
   Do the step (see `OWNER_TODO.md`), then answer in the panel with what you saw — your answer
   starts the step, with your report at the end of its prompt.
+- **A pointer can wait for a time.** `NEXT: <step> — <title> · not before 2026-12-04T15:00Z` (UTC)
+  holds that step — no session — until then, and the status says when; Stop cancels the wait.
+  A past time runs at once; an unreadable one runs too, and the status says it was ignored.
 - At a **plan boundary** the close-out session first audits the finished plan — spot-checking
   each step against the repo and filing a gap step for anything marked done but unmet.
 - **Bundles the skills it needs.** The `master-plan` + `next-step` skills are shipped in the

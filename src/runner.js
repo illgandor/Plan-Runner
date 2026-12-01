@@ -226,6 +226,20 @@ function stopTimeReached(startedAtMs, nowMs, hhmm) {
   return nowMs >= target;
 }
 
+// §Not before (P28-S07, D-128): split `<pointer> · not before <YYYY-MM-DDTHH:MMZ>` into the bare
+// pointer and the time. at = epoch ms, or null when the suffix is absent (raw null) or unreadable
+// (raw set). Pure; the runner strips with it wherever it reads the pointer, before any other use.
+const HOLD_CHUNK_MS = 24 * 60 * 60 * 1000; // a long hold re-arms in chunks of at most a day
+function splitNotBefore(pointer) {
+  const m = /\s+·\s+not before\s+(.*)$/i.exec(pointer || '');
+  if (!m) return { pointer, at: null, raw: null };
+  const raw = m[1].trim();
+  const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(raw) ? raw.slice(0, -1) + ':00.000Z' : '';
+  const t = Date.parse(iso);
+  const ok = !Number.isNaN(t) && new Date(t).toISOString() === iso; // rejects 02-30, 25:00
+  return { pointer: pointer.slice(0, m.index), at: ok ? t : null, raw };
+}
+
 // How a claim held by the OTHER driver is refused (P18-S03, research 06 §2.3). `ts` appears here and
 // NOWHERE else: it is informational only — it tells the human deciding whether to break the claim how
 // old it is, and no branch anywhere reads it (§4.3). A holder whose payload could not be read is
@@ -299,7 +313,9 @@ class Runner extends EventEmitter {
     this.headSha = headSha;           // base commit of a step attempt; overridable in tests
     this.openDiagnostic = openDiagnostic; // diagnosis artifact writer; overridable in tests
     this._ownerHold = null;      // the owner-gated pointer waiting on answer() (§Owner steps)
-    this._adaptive = null;       // the current step's {tags, tagged, model, effort, escalations} when tagged (P24-S04/S05)
+    this._holdTimer = null;      // re-enters _runNext when a `not before` hold may be over (§Not before)
+    this._timeNote = '';         // a `not before` that could not be read, said on the Running line
+    this._adaptive = null;      // the current step's {tags, tagged, model, effort, escalations} when tagged (P24-S04/S05)
     this._lastText = '';         // the turn's last assistant text — where a `NEEDS OWNER:` line lands (P24-S05)
     this._bgTasks = new Set();   // live background task ids of the current step session (§Background tasks)
     this.bgIdleMs = BG_IDLE_MS;  // the waiting idle cap; overridable in tests
@@ -370,6 +386,7 @@ class Runner extends EventEmitter {
     clearTimeout(this._retryTimer);
     clearTimeout(this._stallTimer);
     clearTimeout(this._bgTimer);
+    clearTimeout(this._holdTimer);
     this.finalizing = false;
     this.running = false;
     this.needsYou = false;
@@ -492,7 +509,9 @@ class Runner extends EventEmitter {
       this.emit('status', { state: 'running', detail: `main has ${fresh.behindMain} commit`
         + `${fresh.behindMain === 1 ? '' : 's'} this branch doesn't — pull main if the plan or contracts changed` });
     }
-    const next = readPointer(this.project.path, this.project.lane);
+    // §Not before: the suffix comes off here, before claims, tags, ledger, prompts or status see it.
+    const held = splitNotBefore(readPointer(this.project.path, this.project.lane));
+    const next = held.pointer;
     // A laned PROGRESS.md read by someone with no lane: readPointer correctly refuses (D-080), but
     // the generic reason below is flatly WRONG here — it is a master-plan project, and it has a
     // pointer. A correct stop with a useless reason is the one outcome INV-7 forbids, so name the
@@ -521,6 +540,17 @@ class Runner extends EventEmitter {
       this.ownerReplied = false;
       this._nudged = false;
       return this._runMasterPlan();
+    }
+    // §Not before (P28-S07, D-128): a future time holds the step — no session, no claim, no attempt
+    // record — and a timer re-enters here, so a hold longer than a chunk simply re-arms. A past time
+    // runs at once; an unreadable one runs too, and the Running line says why the time was ignored.
+    this._timeNote = held.raw && held.at === null ? ` · "not before ${held.raw}" unreadable — running now` : '';
+    if (held.at !== null && held.at > this.now()) {
+      this.currentStep = next;
+      clearTimeout(this._holdTimer);
+      this._holdTimer = setTimeout(() => this._runNext(), Math.min(held.at - this.now(), HOLD_CHUNK_MS));
+      return this.emit('status', { state: 'running', step: next, detail: `${adaptive.leadingStepId(next)} holds `
+        + `until ${new Date(held.at).toLocaleString()} (not before ${held.raw})` });
     }
     this._adaptive = this._readAdaptive(next); // before the gate, so it asks about THIS step's model
     // §Owner steps (P28-S06, D-127): the owner's step starts no session, writes no attempt and takes
@@ -629,7 +659,8 @@ class Runner extends EventEmitter {
       ? { state: 'diagnosing', step: stepId, detail: `${stepId} looks stuck (${sig.reason}) — ${sig.detail}` }
       : { state: 'running', step: stepId, detail: `Running ${stepId}` + (this._adaptive
         ? ` · ${this._adaptive.tags.model} / ${this._adaptive.effort} (adaptive)` : '')
-        + (this._tagClash ? ` · tags not read: the step is in ${this._tagClash.join(' and ')}` : '') });
+        + (this._tagClash ? ` · tags not read: the step is in ${this._tagClash.join(' and ')}` : '')
+        + this._timeNote });
     this.emit('step-started', { step: stepId });
     this._startSession(stepId, this._stepPrompt(), null);
   }
@@ -792,7 +823,7 @@ class Runner extends EventEmitter {
       }
       return setImmediate(() => this._runNext());
     }
-    const after = readPointer(this.project.path, this.project.lane);
+    const after = splitNotBefore(readPointer(this.project.path, this.project.lane)).pointer;
     if (after && after !== stepId) { // pointer advanced = the step's work is done
       // §Ledger truth (P28-S03): one row per start. A later result from the same session (a
       // background job's hand-back, an owner message after the advance) only re-arms the settle.
@@ -948,7 +979,7 @@ ${this._lastText}`);
     // §Claims' "release only after the close-out push". No new git call decides when.
     this._releaseClaim(stepId);
     this.stepsRun++;
-    const after = readPointer(this.project.path, this.project.lane);
+    const after = splitNotBefore(readPointer(this.project.path, this.project.lane)).pointer;
     this._provider.stop(this.id); // teardown -> guarantees a fresh context next step
     this.emit('step-done', { from: stepId, to: after });
     if (this.stopRequested) return this._finish('idle', `Stopped after ${stepId}`);
@@ -1048,6 +1079,6 @@ ${this._lastText}`);
   }
 }
 
-module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, stopTimeReached,
+module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, stopTimeReached, splitNotBefore,
   appendLedger, readLedger, buildDigest, stuckSignal, STUCK_REPEATS, openDiagnostic,
   DIAGNOSIS_SECTIONS };
