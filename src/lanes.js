@@ -124,15 +124,27 @@ function laneView({ lanes, combined }, now = Date.now()) {
 // One refresh in flight at a time: a call while one is live gets that same promise, never a second
 // read. Posts only when there are other lanes — an unlaned project never gets a message. Never
 // rejects, and nothing awaits it on the run path, so a slow git can't delay a step.
+// P28-S10 (§Lane count): resolves to the combined text it posted (null when unlaned or no count),
+// or undefined when the read failed — the caller then keeps whatever it had.
 function laneRefresher(post, read = readLanes) {
   let live = null;
   return (dir, ownLane) => live || (live = (async () => {
     try {
       const r = await read(dir, ownLane);
-      if (r.lanes.length) post({ kind: 'lanes', ...laneView(r) });
+      if (!r.lanes.length) return null;
+      const v = laneView(r);
+      post({ kind: 'lanes', ...v });
+      return v.combined;
     } catch { /* readLanes never throws; this keeps a panel refresh from ever rejecting */ } finally { live = null; }
   })());
 }
 
-module.exports = { readLanes, laneNames, activePlan, doneSteps, laneView, laneRefresher, GIT_TIMEOUT_MS,
+// P28-S10 (§Lane count): the status bar / splash plan suffix. The lane view's combined text wins when
+// known; else the board's " · done/total" ({done,total} from readPlanFraction); else "".
+function planText(frac, combined) {
+  if (combined) return ` · ${combined}`;
+  return frac ? ` · ${frac.done}/${frac.total}` : '';
+}
+
+module.exports = { readLanes, laneNames, activePlan, doneSteps, laneView, laneRefresher, planText, GIT_TIMEOUT_MS,
   LANE_REFRESH_MS };

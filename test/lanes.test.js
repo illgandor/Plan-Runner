@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { readLanes, activePlan, doneSteps, laneView, laneRefresher } = require('../src/lanes');
+const { readLanes, activePlan, doneSteps, laneView, laneRefresher, planText } = require('../src/lanes');
 
 const progress = (next, plan, done) => [
   '# PROGRESS', '## ▶ NEXT STEP', ...next, '', '## Dashboard', '| Plan | Slug | Status | Done |', '|---|---|---|---|',
@@ -147,4 +147,27 @@ test('lanes: one refresh in flight at a time; unlaned posts nothing', async () =
   assert.strictEqual(posted.length, 1, 'unlaned → no message posted');
   await laneRefresher((m) => posted.push(m), () => Promise.reject(new Error('x')))('d', 'T');
   assert.strictEqual(posted.length, 1, 'a failed read neither posts nor rejects');
+});
+
+// P28-S10 (§Lane count): the refresher hands back the combined count; the status text uses it.
+test('lanes: the refresher hands back the combined count', async () => {
+  const lanes = [{ lane: 'Reno', state: 'no-branch', doneThere: [] }];
+  const posted = [];
+  const got = await laneRefresher((m) => posted.push(m),
+    async () => ({ lanes, combined: { plan: 'PLAN-04', done: 49, total: 90 } }))('d', 'T');
+  assert.strictEqual(got, 'PLAN-04: 49/90 across all lanes');
+  assert.strictEqual(posted[0].combined, got, 'the same text the panel got');
+  assert.strictEqual(await laneRefresher(() => {}, async () => ({ lanes, combined: null }))('d', 'T'), null);
+  assert.strictEqual(await laneRefresher(() => {}, async () => ({ lanes: [], combined: null }))('d', 'T'), null,
+    'unlaned → null');
+  assert.strictEqual(await laneRefresher(() => {}, () => Promise.reject(new Error('x')))('d', 'T'), undefined,
+    'a failed read → undefined, so the caller keeps its last count');
+});
+
+test('lanes: planText — combined count when known, else the board fraction as today', () => {
+  assert.strictEqual(planText({ done: 22, total: 90 }, null), ' · 22/90', 'unlaned: unchanged');
+  assert.strictEqual(planText({ done: 22, total: 90 }, 'PLAN-04: 49/90 across all lanes'),
+    ' · PLAN-04: 49/90 across all lanes');
+  assert.strictEqual(planText(null, 'PLAN-04: 49/90 across all lanes'), ' · PLAN-04: 49/90 across all lanes');
+  assert.strictEqual(planText(null, null), '');
 });

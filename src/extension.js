@@ -15,7 +15,7 @@ const skills = require('./skills');
 const updater = require('./updater');
 const { UsageService, resetText } = require('./usage');
 const { startPresence, runState, claimStep } = require('./presence');
-const { laneRefresher, LANE_REFRESH_MS } = require('./lanes');
+const { laneRefresher, planText, LANE_REFRESH_MS } = require('./lanes');
 const { answerAsk } = require('./agent-ask');
 
 // Capability lists live in engine.js (single source of truth). caps() gives the SELECTED
@@ -175,8 +175,20 @@ function post(msg) { if (view) view.webview.postMessage(msg); }
 
 // P26-S06 (§Lane view): the other lanes, read from their pushed branches. Fire-and-forget — the
 // guard in lanes.js keeps one read in flight and nothing on the run path awaits it.
+// P28-S10 (§Lane count): the last combined count a lane read handed back, kept per project path, so
+// the status bar and the splash show it in place of this branch's board.
 const refreshLanesNow = laneRefresher(post);
-function refreshLanes() { const p = project(); if (p && view) refreshLanesNow(p.path, p.lane); }
+let laneCount = null; // { path, text } | null
+function refreshLanes() {
+  const p = project();
+  if (!p || !view) return;
+  refreshLanesNow(p.path, p.lane).then((c) => {
+    if (c === undefined) return; // failed read → keep the last count
+    laneCount = c ? { path: p.path, text: c } : null;
+    updateStatusBar();
+    postSplash(p);
+  });
+}
 
 // Take a stuck claim off the other driver — a COMMAND, never a runner branch (research 03
 // §4.3/§4.4, INV-8). Nothing in the run loop can reach this function; that split is the whole
@@ -270,7 +282,13 @@ function postUsage(s) { post({ kind: 'usage', engine: state.engine, session: s.s
   divergence: s.divergence }); }
 
 // " · done/total" from PROGRESS.md, or "" when unreadable/not a master-plan project (P09-S15).
-function planFrac(dir) { const f = readPlanFraction(dir); return f ? ` · ${f.done}/${f.total}` : ''; }
+// A laned project's combined count replaces it once a lane read returned one (P28-S10).
+function planFrac(dir) {
+  return planText(readPlanFraction(dir), laneCount && laneCount.path === dir ? laneCount.text : null);
+}
+function postSplash(p) {
+  post({ kind: 'splash', text: p ? `Workspace: ${p.name}${planFrac(p.path)} — NEXT: ${readPointer(p.path, p.lane) || '(none)'}` : 'Open a master-plan project folder to begin.' });
+}
 
 function updateStatusBar() {
   const base = `$(${state.enabled ? 'play-circle' : 'circle-slash'}) Plan Runner: ${state.enabled ? 'On' : 'Off'}`;
@@ -358,7 +376,7 @@ async function onMessage(m) {
       notifyIfAutoReviewGated(); // panel opened already on an auto-review-incapable Codex
       if (usage) postUsage(usage.snapshot()); // paint whatever's been read so far
       if (skillNote) post({ kind: 'info', text: skillNote });
-      post({ kind: 'splash', text: p ? `Workspace: ${p.name}${planFrac(p.path)} — NEXT: ${readPointer(p.path, p.lane) || '(none)'}` : 'Open a master-plan project folder to begin.' });
+      postSplash(p);
       refreshLanes(); // panel open (P26-S06)
       break;
     case 'start': {
