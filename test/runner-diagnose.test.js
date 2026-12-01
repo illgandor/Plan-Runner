@@ -27,6 +27,26 @@ test('a third start of the same step is its own reason', () => {
   assert.match(stuckSignal(three, 'S1').detail, /3×/);
 });
 
+// P28-S04 — §Stuck count: only back-to-back starts count toward restart-loop.
+test('starts separated by other steps\' work are not a restart loop (Prep App\'s shape)', () => {
+  const done = (stepId) => ({ stepId, outcome: 'done' });
+  const recs = [
+    attempt('S1', 'aaa'), attempt('S2', 'aaa'), done('S2'),
+    attempt('S1', 'bbb'), attempt('S3', 'bbb'), done('S3'),
+    attempt('S1', 'ccc'), attempt('S4', 'ccc'), done('S4'),
+    attempt('S1', 'ddd'),
+  ];
+  assert.equal(stuckSignal(recs, 'S1'), null, 'four parked-and-resumed starts are not stuck');
+});
+
+test('four starts in a row after another step still read as restart-loop', () => {
+  const recs = [attempt('S2', 'aaa'), { stepId: 'S2', outcome: 'done' },
+    attempt('S1', 'bbb'), attempt('S1', 'bbb'), attempt('S1', 'bbb'), attempt('S1', 'bbb')];
+  const sig = stuckSignal(recs, 'S1');
+  assert.equal(sig.reason, 'restart-loop');
+  assert.match(sig.detail, /4×/, 'the count is of the back-to-back run only');
+});
+
 test('committing for a step then rolling back is its own reason', () => {
   // HEAD left aaa for bbb (the step committed), then came back to aaa — that work is gone.
   const recs = [attempt('S1', 'aaa'), attempt('S1', 'bbb'), attempt('S1', 'aaa')];

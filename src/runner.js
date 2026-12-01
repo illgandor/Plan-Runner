@@ -139,9 +139,19 @@ function stuckSignal(records, stepId) {
     }
   }
 
-  // 3. Started again past the restart budget — same step, same approach, third time.
-  if (heads.length > STUCK_REPEATS) {
-    return { reason: 'restart-loop', detail: `${stepId} has started ${heads.length}× without finishing` };
+  // 3. Started again past the restart budget — same step, same approach, third time. Only starts
+  // AFTER the last record naming another step count (§Stuck count, P28-S04): a step parked for the
+  // owner while other steps ran, then resumed, is not looping.
+  const list = Array.isArray(records) ? records : [];
+  let from = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const r = list[i];
+    if (r && typeof r === 'object' && r.stepId && r.stepId !== stepId) { from = i + 1; break; }
+  }
+  const starts = list.slice(from)
+    .filter((r) => r && typeof r === 'object' && r.stepId === stepId && r.kind === 'step-attempt' && r.head);
+  if (starts.length > STUCK_REPEATS) {
+    return { reason: 'restart-loop', detail: `${stepId} has started ${starts.length}× without finishing` };
   }
   return null;
 }
