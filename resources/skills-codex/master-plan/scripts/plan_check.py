@@ -75,14 +75,15 @@ STEP_HEADING_RE = re.compile(r"^#### \[(P\d{2}-S\d{2}[ab]?)\]")
 NEXT_RE = re.compile(
     r"^NEXT(?:\[([^\]]+)\])?: "
     r"(P\d{2}-S\d{2}[ab]?\b|PLAN COMPLETE\b|none\b|WAIT P\d{2}-S\d{2}[ab]?\b)")
-SESSION_HEAD_RE = re.compile(r"^### (S\d{4}) ")
+SESSION_HEAD_RE = re.compile(r"^### (S\d{4}(?:-[A-Z])?) ")  # bare or lane-tagged (D-129)
+SESSION_ID_RE = re.compile(r"S\d{4}(?:-[A-Z]\b)?")
 # `## Session log` (the solo form) or `## Session log — <driver>` (one section per
 # driver). Group 1 = the driver, None when bare. The driver string IS the pointer's
 # lane, so per-lane coherence can find the section belonging to a given cursor.
 SESSION_LOG_RE = re.compile(r"^## Session log(?:\s+—\s+(\S+))?")
 PLAN_FILE_RE = re.compile(r"^PLAN-(\d{2})-[a-z0-9][a-z0-9-]*\.md$")
 SHARD_FILE_RE = re.compile(r"^SESSIONS-\d{4}-\d{4}\.md$")
-AMENDMENT_RE = re.compile(r"- A-P\d{2}-\d{2} ")
+AMENDMENT_RE = re.compile(r"- A-P\d{2}-[A-Z]?\d{2} ")
 # Flags an UNMADE choice about what to build, not any legitimate acceptance set.
 # A bare "or" ("returns 200 or 201", "editor or viewer role") is NOT banned —
 # only either…or / and/or / TBD / decide-later / if-the-owner constructions.
@@ -252,6 +253,29 @@ def roster_lanes(progress_text):
     m = re.search(r"^Drivers:\s*(.*?)(?:\s+—.*)?$", progress_text, re.M)
     return [p.strip().rstrip(".").strip() for p in m.group(1).split("·")
             if p.strip()] if m else []
+
+
+def lane_id_rules(progress_text):
+    """§Lane ids' two WARNs (D-129), as (check, detail) rows. A lane tag is only
+    meaningful when the roster's mode is parallel — relay and solo share one
+    branch, so their ids never collide. And the tag is the lane's first letter,
+    so two parallel lanes sharing one would mint each other's ids."""
+    out = []
+    m = re.search(r"^Drivers:.*?—\s*(\w+)", progress_text, re.M)
+    parallel = bool(m) and m.group(1).lower() == "parallel"
+    tagged = [a or b for a, b in re.findall(
+        r"^### (S\d{4}-[A-Z]) |^- (A-P\d{2}-[A-Z]\d{2}) ", progress_text, re.M)]
+    if tagged and not parallel:
+        out.append(("lane-tagged ids only on a parallel roster",
+                    f"{', '.join(tagged[:4])} — the roster is "
+                    f"{m.group(1) if m else 'absent (solo)'}; use the bare form"))
+    if parallel:
+        initials = [l[0].upper() for l in roster_lanes(progress_text)]
+        dup = sorted({i for i in initials if initials.count(i) > 1})
+        if dup:
+            out.append(("parallel lanes have distinct initials",
+                        f"Drivers: line — two lanes tag as {', '.join(dup)}"))
+    return out
 
 
 def lane_rules(progress_text, plan_text):
@@ -719,6 +743,8 @@ def check_progress(root: Path):
     # The four laned FAILs (research 07 §4.1) — inert unless a pointer is lane-qualified.
     for chk, det in lane_rules(text, plan_text):
         add("FAIL", chk, det)
+    for chk, det in lane_id_rules(text):
+        add("WARN", chk, det)
 
     # Session log — ONE bare section (the solo form) or one per driver, never a mix.
     # Every section is validated independently under the same rules; validating only
@@ -857,10 +883,10 @@ def check_progress(root: Path):
     # hot one are rotated to planning/archive/, so a Done cell naming a session
     # at or before that is accepted, never guessed at.
     if board_rows and session_ids:
-        oldest = min(session_ids)
+        oldest = min(i[:5] for i in session_ids)  # by number; a lane tag is no age
         for sid, glyph, done_cell in board_rows:
-            sm = re.search(r"S\d{4}", done_cell)
-            if "✅" in glyph and sm and sm.group() > oldest \
+            sm = SESSION_ID_RE.search(done_cell)
+            if "✅" in glyph and sm and sm.group()[:5] > oldest \
                     and sm.group() not in session_ids:
                 add("FAIL", "board ✅ row has its session entry",
                     f"{sid} is done in {sm.group()} but the log has no {sm.group()}"
