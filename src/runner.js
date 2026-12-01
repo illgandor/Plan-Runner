@@ -593,6 +593,7 @@ class Runner extends EventEmitter {
     this.ownerReplied = false;  // a new step: nobody has replied in it yet (§Owner reply)
     this._nudged = false;       // …and it has not been nudged yet (§Clean-stop nudge)
     this._stepStartedAtMs = this.now(); // true step start (retries reuse it, so the ledger spans them)
+    this._stepRecorded = false; // §Ledger truth: this start has no done row yet
     this._lastResult = null;
     const sig = this._diagnose(stepId);
     if (sig) this._stepUp(stepId, 'stuck'); // trigger 3: once, before the session starts
@@ -763,7 +764,9 @@ class Runner extends EventEmitter {
     }
     const after = readPointer(this.project.path, this.project.lane);
     if (after && after !== stepId) { // pointer advanced = the step's work is done
-      this._recordStep(stepId);
+      // §Ledger truth (P28-S03): one row per start. A later result from the same session (a
+      // background job's hand-back, an owner message after the advance) only re-arms the settle.
+      if (!this._stepRecorded) { this._stepRecorded = true; this._recordStep(stepId); }
       return this._beginFinalize(stepId, gen); // settle, then advance
     }
     if (!isError && this._bgTasks.size) return this._waitBackground(stepId, gen);
