@@ -22,6 +22,13 @@ const ESCALATE_PROMPT = 'A stronger model is taking over this step. Re-read the 
   + '(an owner-only action, a missing credential, an unruled decision), end your turn with a line that '
   + 'starts NEEDS OWNER: and the reason.';
 
+// The pointer's leading step id — `P05-S71 — Pick the model` → `P05-S71` — or null (A-P24-03).
+// One matcher for the heading lookup below and every claim call (P28-S01, §Claim scope).
+function leadingStepId(pointer) {
+  const m = /^(P\d+-S\d+[a-z]?)(?![\w-])/.exec(String(pointer || ''));
+  return m ? m[1] : null;
+}
+
 const tag = (line, name) => (new RegExp(`\\[${name}:\\s*([^\\]\\s]+)\\s*\\]`).exec(line) || [])[1];
 
 // The step NEXT names → its heading's tags, or null (untagged, half-tagged, unknown value, no plan
@@ -31,11 +38,12 @@ const tag = (line, name) => (new RegExp(`\\[${name}:\\s*([^\\]\\s]+)\\s*\\]`).ex
 // hold the step count (P26-S03): two or more → null, and `onClash(files)` is told which.
 function stepTags(cwd, stepId, onClash) {
   try {
-    const nn = /^(P(\d+)-S\d+[a-z]?)(?![\w-])/.exec(String(stepId || ''));
-    if (!nn) return null;
+    const id = leadingStepId(stepId);
+    if (!id) return null;
     const dir = path.join(cwd, 'planning', 'plans');
-    const head = `#### [${nn[1]}]`;
-    const hits = fs.readdirSync(dir).filter((f) => f.startsWith(`PLAN-${nn[2]}-`) && f.endsWith('.md'))
+    const head = `#### [${id}]`;
+    const plan = id.slice(1, id.indexOf('-'));
+    const hits = fs.readdirSync(dir).filter((f) => f.startsWith(`PLAN-${plan}-`) && f.endsWith('.md'))
       .map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/).find((l) => l.startsWith(head))])
       .filter(([, l]) => l);
     if (hits.length > 1 && onClash) onClash(hits.map(([f]) => f));
@@ -77,4 +85,4 @@ function reachedTier(records, stepId) {
   return best < 0 ? null : TIERS[best];
 }
 
-module.exports = { TIERS, EFFORTS, ESCALATE_PROMPT, stepTags, resolve, stepUp, escalationRecord, reachedTier };
+module.exports = { TIERS, EFFORTS, ESCALATE_PROMPT, leadingStepId, stepTags, resolve, stepUp, escalationRecord, reachedTier };

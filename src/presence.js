@@ -7,6 +7,7 @@
 const { execFileSync } = require('child_process');
 const { projectId, presenceConfig } = require('./presence-id');
 const { claimRef, CLAIM_TIMEOUT_MS } = require('./claims');
+const { leadingStepId } = require('./adaptive');
 const { readPointer } = require('./progress');
 
 const TIMEOUT_MS = 5000; // §Presence: hard per-request timeout, <=5s
@@ -156,13 +157,15 @@ function claimFree(cwd, step, { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS 
 //  - nothing remembered → nobody was refused, so nobody is waiting to be told.
 //  - the pointer is RE-READ every time: it may have moved, because the driver who held the step
 //    finished it — so the step that is open now is the one to name, not the one refused then.
-//  - `none`/`WAIT`/`PLAN COMPLETE` are not runnable steps, and a claim read that failed is not free.
+//  - the claim ref is the pointer's bare step id (P28-S01, §Claim scope); `none`/`WAIT`/
+//    `PLAN COMPLETE` have none, so they are never runnable — and a claim read that failed is not free.
 // Pure given its two readers, so the whole rule is a unit test rather than a claim in extension.js.
 function handoffOpen({ cwd, lane, refused, pointer = readPointer, free = claimFree, exec } = {}) {
   if (!lane || !refused) return null;
   const next = pointer(cwd, lane);
-  if (!next || /^(none|WAIT\b|PLAN COMPLETE)/i.test(next)) return null;
-  return free(cwd, next, { exec }) === true ? next : null;
+  const id = leadingStepId(next);
+  if (!id) return null;
+  return free(cwd, id, { exec }) === true ? next : null;
 }
 
 // ---- The cadence loop (P10-S05, D-043) ----

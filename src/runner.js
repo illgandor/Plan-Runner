@@ -20,7 +20,7 @@ const os = require('os');
 const path = require('path');
 const claims = require('./claims');
 const { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT } = require('./constants');
-const { readPointer, isLaned } = require('./progress');
+const { readPointer, isLaned, rosterDrivers, progressPath } = require('./progress');
 const session = require('./session');
 const engine = require('./engine');
 const adaptive = require('./adaptive');
@@ -528,22 +528,24 @@ class Runner extends EventEmitter {
     // Held by the OTHER driver: end idle, naming who and since when. Never retry, never wait, never
     // break — a break is a deliberate, attributed HUMAN act (§4.4/S04), and this loop is the
     // unattended one. Its worst case is lost parallelism until a person looks (INV-10).
-    if (claim && claim.verdict === 'held') return this._finish('idle', claimRefusal(next, claim.holder));
+    if (claim && claim.verdict === 'held') return this._finish('idle', claimRefusal(claim.step, claim.holder));
     // Exit ≠ 0 with no `[rejected]` marker is infrastructure, not contention (offline, auth, no
     // origin, timeout): proceed UNCLAIMED, exactly as the freshness guard above already fails open —
     // but SAY SO. Silence is the one unacceptable answer (INV-7).
     if (claim && claim.verdict === 'unreachable')
       this.emit('status', { state: 'running', step: next,
-        detail: `Could not reach the remote to claim ${next} — running unclaimed.` });
+        detail: `Could not reach the remote to claim ${claim.step} — running unclaimed.` });
     this._runStep(next);
   }
 
-  // Claims (P18-S02, §Claims). Inert with no lane configured (D-084): no lane = nobody to collide
-  // with, so a solo run pays not one extra git call and not one extra packet. There is no mode
-  // setting — the lane IS the switch.
-  _takeClaim(stepId) {
+  // Claims (P18-S02, §Claims; scoped by P28-S01, §Claim scope, D-125). The roster line is the
+  // switch, not the lane: fewer than two drivers named = nobody to collide with, so a solo run pays
+  // not one git call, not one packet and no status line. The lane is still the claim's identity.
+  // The claim is always the pointer's bare step id, never the titled pointer.
+  _takeClaim(pointer) {
     this._claim = null;
-    if (!this.project.lane) return null;
+    const stepId = adaptive.leadingStepId(pointer);
+    if (!stepId || !this.project.lane || !this._shared()) return null;
     const me = { step: stepId, driver: this.project.lane, host: os.hostname() };
     let res = this.claims.take(this.project.path, me);
     if (res.verdict === 'held') {
@@ -568,11 +570,18 @@ class Runner extends EventEmitter {
   // may do. Never on abort/stop/_finish either — an aborted step leaves uncommitted local work, and
   // releasing would invite the other driver onto a step whose predecessor's edits are on a dead
   // laptop. Self-reclaim is the recovery path and needs no help.
-  _releaseClaim(stepId) {
+  _releaseClaim(pointer) {
     const c = this._claim;
+    const stepId = adaptive.leadingStepId(pointer);
     this._claim = null;
     if (!c || c.verdict !== 'taken' || c.step !== stepId) return;
     this.claims.release(this.project.path, stepId);
+  }
+
+  // Does the board's roster line name two or more drivers? Unreadable reads as solo.
+  _shared() {
+    try { return rosterDrivers(fs.readFileSync(progressPath(this.project.path), 'utf8')).length >= 2; }
+    catch { return false; }
   }
 
   _runStep(stepId) {

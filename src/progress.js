@@ -36,6 +36,14 @@ function isLaned(dir) {
   try { return LANE_POINTER_RE.test(fs.readFileSync(progressPath(dir), 'utf8')); } catch { return false; }
 }
 
+// The drivers named on the board's roster line (`Drivers: a · b — relay.`), or [] with no line.
+// Same line, same parse as plan_check.py's roster_lanes. Two or more names = a shared project, the
+// only kind that claims (P28-S01, §Claim scope, D-125). Pure: text in, names out.
+function rosterDrivers(text) {
+  const m = /^Drivers:[ \t]*(.*?)(?:\s+—.*)?$/m.exec(String(text || ''));
+  return m ? m[1].split('·').map((p) => p.trim().replace(/\.$/, '').trim()).filter(Boolean) : [];
+}
+
 // Overall plan progress from the Dashboard "**All plans: X/Y steps complete.**"
 // line, or null if unreadable / line absent (CONTRACTS §PLAN-09).
 function readPlanFraction(dir) {
@@ -46,4 +54,4 @@ function readPlanFraction(dir) {
   } catch { return null; }
 }
 
-module.exports = { progressPath, isMasterPlan, readPointer, isLaned, readPlanFraction };
+module.exports = { progressPath, isMasterPlan, readPointer, isLaned, rosterDrivers, readPlanFraction };

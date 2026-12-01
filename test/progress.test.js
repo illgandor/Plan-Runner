@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { readPlanFraction, readPointer } = require('../src/progress');
+const { readPlanFraction, readPointer, rosterDrivers } = require('../src/progress');
 const { POINTER_RE } = require('../src/constants');
 
 function fixtureDir(progressText) {
@@ -75,4 +75,14 @@ test('missing PROGRESS.md → null pointer, no throw', () => {
 test('POINTER_RE itself is unchanged: bare hits, laned does not', () => {
   assert.strictEqual('NEXT: P17-S01'.match(POINTER_RE)[1], 'P17-S01');
   assert.strictEqual('NEXT[tyler]: P17-S01'.match(POINTER_RE), null);
+});
+
+// P28-S01 (§Claim scope): the roster line plan_check's roster_lanes reads — two names = shared.
+test('rosterDrivers reads the board roster line, empty when there is none', () => {
+  assert.deepStrictEqual(rosterDrivers('x\nDrivers: tyler · reno — relay.\n'), ['tyler', 'reno']);
+  assert.deepStrictEqual(rosterDrivers('Drivers: ann · bo — parallel.\r\n'), ['ann', 'bo']);
+  assert.deepStrictEqual(rosterDrivers('Drivers: tyler — relay.'), ['tyler']);
+  assert.deepStrictEqual(rosterDrivers('Drivers: ann · bo.'), ['ann', 'bo']);
+  assert.deepStrictEqual(rosterDrivers('## Board\nno roster here\n'), []);
+  assert.deepStrictEqual(rosterDrivers(null), []);
 });

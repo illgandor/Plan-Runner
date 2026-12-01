@@ -356,6 +356,14 @@ test('handoffOpen speaks only about a runnable step that is provably free', () =
     assert.strictEqual(open({ pointer: () => p }), null, `${p} is not a runnable step`);
 });
 
+test('handoffOpen checks the bare step id of a titled pointer (P28-S01, §Claim scope)', () => {
+  const asked = [];
+  const got = handoffOpen({ cwd: '.', lane: 'tyler', refused: 'P05-S70',
+    pointer: () => 'P05-S71 — Pick the model', free: (cwd, step) => { asked.push(step); return true; } });
+  assert.deepStrictEqual(asked, ['P05-S71'], 'the ref is the bare id, never the title');
+  assert.strictEqual(got, 'P05-S71 — Pick the model', 'the human still reads the titled pointer');
+});
+
 test('claimFree is three-valued: an unreadable remote is not a free step', () => {
   assert.strictEqual(claimFree('.', 'P20-S04', { exec: () => '' }), true);
   assert.strictEqual(claimFree('.', 'P20-S04', { exec: () => 'sha\trefs/claims/P20-S04\n' }), false);

@@ -123,6 +123,9 @@ test('PLAN COMPLETE is unchanged by the WAIT branch', (t) => {
 // Its own harness: these need the pointer to actually ADVANCE (so the run reaches _advance) and a
 // single log ordered across claims and the session. `to: null` leaves the pointer alone.
 // P18-S03 extends it with the holder read and the reclaim, both logged in the same order.
+// A board roster naming two drivers — the only kind of project that claims (P28-S01, D-125).
+const SHARED = (body) => `${body}\n\n## Board — PLAN-18 (active)\nDrivers: tyler · reno — relay.`;
+
 function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: true, behind: false },
   to = 'none', holder = null, reclaimVerdict = 'taken' } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
@@ -160,7 +163,7 @@ function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: tr
 }
 
 test('a laned step is claimed AFTER the gate and BEFORE the session starts', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t);
   try {
     h.r.start();
@@ -174,7 +177,7 @@ test('a laned step is claimed AFTER the gate and BEFORE the session starts', (t)
 });
 
 test('a step held on the usage gate claims nothing — a hold can last days', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t);
   try {
     h.r.usageGate = { isOverThreshold: () => true };
@@ -185,7 +188,7 @@ test('a step held on the usage gate claims nothing — a hold can last days', (t
 });
 
 test('release fires in _advance only once the handoff guard is green', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { git: { clean: false, pushed: true, behind: false } });
   try {
     h.r.start();
@@ -195,7 +198,7 @@ test('release fires in _advance only once the handoff guard is green', (t) => {
 });
 
 test('a claim this run did NOT take is never released', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'held' });
   try {
     h.r.start();
@@ -205,7 +208,7 @@ test('a claim this run did NOT take is never released', (t) => {
 });
 
 test('no lane configured → not one claim call (D-084)', (t) => {
-  const p = tempProject('NEXT: P18-S02');
+  const p = tempProject(SHARED('NEXT: P18-S02'));
   const h = claimHarness(p, t);
   try {
     h.r.start();
@@ -215,7 +218,7 @@ test('no lane configured → not one claim call (D-084)', (t) => {
 });
 
 test('Stop is claim-neutral', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { to: null });
   try {
     h.r.start();
@@ -226,7 +229,7 @@ test('Stop is claim-neutral', (t) => {
 });
 
 test('abort is claim-neutral', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { to: null });
   try {
     h.r.start();
@@ -237,7 +240,7 @@ test('abort is claim-neutral', (t) => {
 });
 
 test('a retry does not re-claim', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { to: null });
   try {
     h.r.start();
@@ -250,7 +253,7 @@ test('a retry does not re-claim', (t) => {
 });
 
 test('a resume does not re-claim', (t) => {
-  const p = tempProject('NEXT: P18-S02', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S02'), 'tyler');
   const h = claimHarness(p, t, { to: null });
   try {
     h.r.start();
@@ -266,7 +269,7 @@ const OTHER = { step: 'P18-S03', ref: 'r', sha: 'abc1234', driver: 'reno', host:
 const MINE = (ts) => ({ ...OTHER, driver: 'tyler', host: os.hostname(), sha: 'dead5ee', ts });
 
 test('a claim held by the OTHER driver ends idle, naming holder, host and ts', (t) => {
-  const p = tempProject('NEXT: P18-S03', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'held', holder: OTHER });
   try {
     h.r.start();
@@ -280,7 +283,7 @@ test('a claim held by the OTHER driver ends idle, naming holder, host and ts', (
 });
 
 test('my own dead run\'s claim is reclaimed silently, leased on the sha just observed', (t) => {
-  const p = tempProject('NEXT: P18-S03', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'held', holder: MINE('2026-08-03T09:00:00Z') });
   try {
     h.r.start();
@@ -294,7 +297,7 @@ test('my own dead run\'s claim is reclaimed silently, leased on the sha just obs
 });
 
 test('an ancient claim of my own is still reclaimed — no TTL, and no branch reads ts', (t) => {
-  const p = tempProject('NEXT: P18-S03', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'held', holder: MINE('1970-01-01T00:00:00Z') });
   try {
     h.r.start();
@@ -305,7 +308,7 @@ test('an ancient claim of my own is still reclaimed — no TTL, and no branch re
 });
 
 test('a reclaim that loses its lease refuses, naming whoever holds it NOW', (t) => {
-  const p = tempProject('NEXT: P18-S03', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'held', reclaimVerdict: 'held' });
   try {
     // Mine on the first read, theirs on the second — the race the lease exists to lose safely.
@@ -318,7 +321,7 @@ test('a reclaim that loses its lease refuses, naming whoever holds it NOW', (t) 
 });
 
 test('a markerless failure runs the step UNCLAIMED and says so', (t) => {
-  const p = tempProject('NEXT: P18-S03', 'tyler');
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
   const h = claimHarness(p, t, { verdict: 'unreachable' });
   try {
     h.r.start();
@@ -327,6 +330,62 @@ test('a markerless failure runs the step UNCLAIMED and says so', (t) => {
     assert.ok(h.statuses.some((s) => /unclaimed/.test(s.detail || '')),
       'silence is the one unacceptable answer (INV-7)');
     assert.deepEqual(h.releases, [], 'it never held one, so it has nothing to give back');
+  } finally { h.restore(); }
+});
+
+// ---- P28-S01: claim only on a shared project, by the bare step id (§Claim scope, D-125) ----
+test('solo project with presenceName set → take is never called and no claim status line', (t) => {
+  const p = tempProject('NEXT: P05-S71 — Pick the model', 'tyler');
+  const h = claimHarness(p, t);
+  try {
+    h.r.start();
+    t.mock.timers.tick(0);
+    assert.deepEqual(h.log, ['session'], 'the lane is no longer the switch — the roster is');
+    assert.ok(h.statuses.every((s) => !/claim/i.test(s.detail || '')), 'no false "could not reach" line');
+  } finally { h.restore(); }
+});
+
+test('a one-name roster is still solo → no claim', (t) => {
+  const p = tempProject('NEXT: P05-S71\nDrivers: tyler — relay.', 'tyler');
+  const h = claimHarness(p, t);
+  try {
+    h.r.start();
+    t.mock.timers.tick(0);
+    assert.deepEqual(h.log, ['session']);
+  } finally { h.restore(); }
+});
+
+test('a two-driver roster claims the bare id of a titled pointer, and releases that id', (t) => {
+  const p = tempProject(SHARED('NEXT: P05-S71 — Pick the model'), 'tyler');
+  const h = claimHarness(p, t);
+  try {
+    h.r.start();
+    t.mock.timers.tick(0);
+    assert.deepEqual(h.log, ['take', 'session', 'release']);
+    assert.equal(h.takes[0].step, 'P05-S71', 'never the title');
+    assert.deepEqual(h.releases, ['P05-S71']);
+    const { claimRef } = require('../src/claims');
+    require('child_process').execFileSync('git', ['check-ref-format', claimRef(h.takes[0].step)]);
+  } finally { h.restore(); }
+});
+
+test('a held titled step is refused by its bare id', (t) => {
+  const p = tempProject(SHARED('NEXT: P05-S71 — Pick the model'), 'tyler');
+  const h = claimHarness(p, t, { verdict: 'held', holder: OTHER });
+  try {
+    h.r.start();
+    t.mock.timers.tick(0);
+    assert.match(h.out.done.detail, /^P05-S71 is claimed by /);
+  } finally { h.restore(); }
+});
+
+test('a shared pointer with no leading step id never claims', (t) => {
+  const p = tempProject(SHARED('NEXT: Fix the thing'), 'tyler');
+  const h = claimHarness(p, t);
+  try {
+    h.r.start();
+    t.mock.timers.tick(0);
+    assert.equal(h.takes.length, 0);
   } finally { h.restore(); }
 });
 
