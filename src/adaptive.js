@@ -25,6 +25,12 @@ const NUDGE_PROMPT = "Plan Runner: your turn ended but PROGRESS.md's NEXT pointe
   + 'credential, an unruled decision, a question only the owner can answer), end your turn with a line '
   + 'that starts NEEDS OWNER: and the reason.';
 
+// §Checkpoint (P28-S12, D-130): a turn ending on a `CHECKPOINT:` line restarts the same step in a
+// FRESH window with this prompt (any step, tagged or not).
+const CHECKPOINT_PROMPT = 'A fresh window is picking up this step after a checkpoint. Read the step and '
+  + 'PROGRESS.md, then the checkpoint commit (git log -1: its body holds the last round\'s findings) and '
+  + 'git diff since the step began, and carry on from there. Close out exactly as the next-step skill requires.';
+
 // The pointer's leading step id — `P05-S71 — Pick the model` → `P05-S71` — or null (A-P24-03).
 // One matcher for the heading lookup below and every claim call (P28-S01, §Claim scope).
 function leadingStepId(pointer) {
@@ -100,4 +106,4 @@ function reachedTier(records, stepId) {
   return best < 0 ? null : TIERS[best];
 }
 
-module.exports = { TIERS, EFFORTS, NUDGE_PROMPT, leadingStepId, stepTags, ownerGated, resolve, stepUp, escalationRecord, reachedTier };
+module.exports = { TIERS, EFFORTS, NUDGE_PROMPT, CHECKPOINT_PROMPT,leadingStepId, stepTags, ownerGated, resolve, stepUp, escalationRecord, reachedTier };

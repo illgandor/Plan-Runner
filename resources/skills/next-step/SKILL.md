@@ -167,6 +167,13 @@ answers it:
 Reach a green sub-state, commit it, split the step in PROGRESS.md (`<id>a` ✅ +
 new row `<id>b` ⬜ + `NEXT: <id>b`), log a one-line Amendment. Never end red.
 
+## If the project lifted its critic-round cap — `CHECKPOINT:`
+Only when the project caps review or critic rounds per step AND the owner has lifted
+that cap for this step: after each round past the cap, commit the work in progress
+with the round's findings in the commit body, then end the turn with a line starting
+`CHECKPOINT:` and one line saying where the step stands. Plan Runner restarts the
+same step in a fresh window (at most 10 times per step). Never write it otherwise.
+
 ## If the runner says `diagnosing` — Phase 1 before any hypothesis
 The runner detects "stuck" from the ledger, never from your own read of how it is
 going, and opens `.plan-runner/diagnostics/<step-id>.md`. It writes the reason and

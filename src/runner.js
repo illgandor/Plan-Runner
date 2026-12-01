@@ -256,6 +256,7 @@ const MAX_STEPS = 200; // hard safety cap per ON run
 // error (network blip, SDK crash) retries the SAME step in a FRESH session up to MAX_RETRIES with
 // a short linear backoff; only after that do we drop to a needs-you flagged "errored".
 const MAX_RETRIES = 2;
+const MAX_CHECKPOINTS = 10; // §Checkpoint: fresh-window restarts per step before needs-you
 const RETRY_BACKOFF_MS = 3000; // per-attempt backoff base (× attempt#); overridable in tests
 // After a step's turn ends AND the NEXT pointer advanced, the session may still be closing
 // out (commit → push → the "what I did" summary). Wait for this long of NO further activity
@@ -648,6 +649,7 @@ class Runner extends EventEmitter {
     this._retries = 0;          // fresh step off the loop → fresh error-retry budget
     this.ownerReplied = false;  // a new step: nobody has replied in it yet (§Owner reply)
     this._nudged = false;       // …and it has not been nudged yet (§Clean-stop nudge)
+    this._checkpoints = 0;      // …nor checkpointed (§Checkpoint)
     this._stepStartedAtMs = this.now(); // true step start (retries reuse it, so the ledger spans them)
     this._stepRecorded = false; // §Ledger truth: this start has no done row yet
     this._ownerWaitMs = 0; this._needsYouAt = null; // …and no owner wait or pause yet (P28-S05)
@@ -831,6 +833,24 @@ class Runner extends EventEmitter {
       return this._beginFinalize(stepId, gen); // settle, then advance
     }
     if (!isError && this._bgTasks.size) return this._waitBackground(stepId, gen);
+    // §Checkpoint (P28-S12, D-130): a clean end on a `CHECKPOINT:` line → a FRESH window on the same
+    // step and tier. No attempt record (not a restart for §Stuck count), no escalation, no nudge; the
+    // owner-reply and nudge flags and startedAt carry over. Any step, tagged or not.
+    // ponytail: 10 per step (P05-S50 ran 10 rounds past its cap); the 11th waits on the owner.
+    if (!isError && this._finalLine('CHECKPOINT')) {
+      if (this._checkpoints >= MAX_CHECKPOINTS) {
+        this.needsYou = true;
+        this._needsYouAt = this.now();
+        return this.emit('status', { state: 'needs-you', step: stepId,
+          detail: `${stepId}: checkpointed ${MAX_CHECKPOINTS} times — answer in the panel to continue` });
+      }
+      this._checkpoints++;
+      this.appendLedger(this.project.path, { kind: 'checkpoint', stepId, at: new Date(this.now()).toISOString() });
+      this.emit('status', { state: 'running', step: stepId,
+        detail: `${stepId} checkpointed (${this._checkpoints}/${MAX_CHECKPOINTS}) — restarting in a fresh window` });
+      this._provider.stop(this.id);
+      return this._startSession(stepId, adaptive.CHECKPOINT_PROMPT + (this._ownerReport || ''), null);
+    }
     // Pointer unchanged. A clean result = Claude is waiting on you. An error tore the session
     // down — retry the step in a fresh session up to the bound before dropping to needs-you.
     if (isError && this._retries < MAX_RETRIES) return this._retryStep(stepId);
@@ -844,7 +864,7 @@ class Runner extends EventEmitter {
     // reply in this step (§Owner reply, D-119) — is RESUMED once on the SAME tier with NUDGE_PROMPT.
     // The second clean stop waits on the owner. A clean stop never climbs a tier.
     const a = this._adaptive;
-    if (!isError && a && !a.tags.ownerGate && !this._nudged && !this.ownerReplied && !this._needsOwner()) {
+    if (!isError && a && !a.tags.ownerGate && !this._nudged && !this.ownerReplied && !this._finalLine('NEEDS OWNER')) {
       this._nudged = true;
       this.appendLedger(this.project.path, { kind: 'nudge', stepId, at: new Date(this.now()).toISOString() });
       this.emit('status', { state: 'running', step: stepId,
@@ -861,10 +881,11 @@ class Runner extends EventEmitter {
     this.emit('status', { state: 'needs-you', step: stepId, detail });
   }
 
-  // A line starting `NEEDS OWNER:` in the turn's final text is never escalated (§Adaptive effort).
-  // Claude carries it in the result text; Codex's result has none, so the last assistant text too.
-  _needsOwner() {
-    return /^NEEDS OWNER:/m.test(`${(this._lastResult && this._lastResult.text) || ''}
+  // A line starting `<word>:` in the turn's final text — `NEEDS OWNER:` is never escalated (§Adaptive
+  // effort), `CHECKPOINT:` restarts fresh (§Checkpoint). Claude carries it in the result text; Codex's
+  // result has none, so the last assistant text too.
+  _finalLine(word) {
+    return new RegExp(`^${word}:`, 'm').test(`${(this._lastResult && this._lastResult.text) || ''}
 ${this._lastText}`);
   }
 
