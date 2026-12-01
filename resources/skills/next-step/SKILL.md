@@ -61,7 +61,8 @@ step you just loaded may already be done. Tell the owner to `git pull --ff-only`
 Satisfy every Completion-criteria box and the Verify command — no more, no less.
 - **Plan files are immutable.** Any deviation from spec is a dated ≤3-line
   Amendment in PROGRESS.md (`- A-P<NN>-<##> (date, affects <steps>): …`), never
-  an edit to a plan file.
+  an edit to a plan file. On a parallel roster (the board's roster line reads
+  `— parallel.`), tag the id with your lane's initial: `A-P05-T01`.
 - **Owner-gated work** (`[owner-gate: yes]`, or anything only the owner can do —
   accounts, real payments, DNS, physical/device checks): do the agent-doable
   slice, then STOP at the gate. Add an OWNER_TODO `## Open` item tagged with the
@@ -79,7 +80,8 @@ Satisfy every Completion-criteria box and the Verify command — no more, no les
    Dashboard count; advance `▶ NEXT STEP` (pointer only — after a plan's last
    step write `NEXT: PLAN COMPLETE — run the master-plan skill`); refresh
    Blockers/Environment; prepend ONE 6-field session entry (`Did / Verified /
-   Decisions / Handoff / Next / Notes`); rotate the oldest entry past 3 into
+   Decisions / Handoff / Next / Notes`; on a parallel roster its id carries your
+   lane's initial, `### S0136-T — <date> — …`); rotate the oldest entry past 3 into
    `planning/archive/` (shard rules: `planning/reference/CONVENTIONS.md`).
    If the next step cannot start before a known time (a DNS wait, a 72-hour
    soak), end its pointer with ` · not before <YYYY-MM-DDTHH:MMZ>` (UTC, the Z

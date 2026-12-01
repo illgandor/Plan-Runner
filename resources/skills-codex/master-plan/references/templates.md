@@ -374,6 +374,9 @@ be avoided.
    both claim the same one.
 5. **Never rewrite shared history.** No force-push, no rebasing pushed commits: a
    LOCKED plan's hash and the board's recorded shas both point into it.
+6. **Parallel lanes tag their ids** with the lane's initial (Tyler → T), numbering
+   from the highest on their own branch: amendment `A-P05-T01`, session
+   `### S0136-T — <date> — …`. Relay and solo ids stay bare.
 
 ## Session protocol (summary — the full text is SESSION_PROMPT.md, linked not copied)
 One step per session · verify green first · deviations are Amendments ·
