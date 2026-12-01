@@ -256,7 +256,8 @@ class Runner extends EventEmitter {
     this.running = false;
     this.stopRequested = false;
     this.needsYou = false;
-    this.ownerReplied = false; // the owner answered during this step → no `unfinished` step-up (§Owner reply)
+    this.ownerReplied = false; // the owner answered during this step → no clean-stop nudge (§Owner reply)
+    this._nudged = false;      // this step already had its one clean-stop nudge (§Clean-stop nudge)
     this.currentStep = null;
     this.stepsRun = 0;
     this._gen = 0;
@@ -427,9 +428,8 @@ class Runner extends EventEmitter {
     this.appendLedger(this.project.path,
       adaptive.escalationRecord(stepId, a.tags.model, up.model, reason, new Date(this.now()).toISOString()));
     this._adaptive = { tags: up, ...adaptive.resolve(up, eng), escalations: a.escalations + 1 };
-    this.emit('status', { state: 'running', step: stepId, detail: reason === 'unfinished'
-      ? `${stepId} ended without advancing NEXT and without a NEEDS OWNER: line — stepping up to ${up.model}${this._excerpt()}`
-      : `${stepId} did not finish on ${a.tags.model} — stepping up to ${up.model}` });
+    this.emit('status', { state: 'running', step: stepId,
+      detail: `${stepId} did not finish on ${a.tags.model} — stepping up to ${up.model}` });
     return true;
   }
 
@@ -506,6 +506,7 @@ class Runner extends EventEmitter {
       this._advancedPlan = true;
       this._retries = 0; // fresh close-out → fresh error-retry budget (retries re-enter _runMasterPlan directly)
       this.ownerReplied = false;
+      this._nudged = false;
       return this._runMasterPlan();
     }
     this._adaptive = this._readAdaptive(next); // before the gate, so it asks about THIS step's model
@@ -590,6 +591,7 @@ class Runner extends EventEmitter {
     this._advancedPlan = false; // a real step to run → reset the master-plan-once guard
     this._retries = 0;          // fresh step off the loop → fresh error-retry budget
     this.ownerReplied = false;  // a new step: nobody has replied in it yet (§Owner reply)
+    this._nudged = false;       // …and it has not been nudged yet (§Clean-stop nudge)
     this._stepStartedAtMs = this.now(); // true step start (retries reuse it, so the ledger spans them)
     this._lastResult = null;
     const sig = this._diagnose(stepId);
@@ -768,18 +770,24 @@ class Runner extends EventEmitter {
     // Pointer unchanged. A clean result = Claude is waiting on you. An error tore the session
     // down — retry the step in a fresh session up to the bound before dropping to needs-you.
     if (isError && this._retries < MAX_RETRIES) return this._retryStep(stepId);
-    // Adaptive steps step up one tier before stopping (P24-S05). Errored with the budget spent → a
-    // FRESH session on the new tier, budget reset. Clean end that never asked for the owner → RESUME
-    // the same session on the new tier with ESCALATE_PROMPT. Top tier falls through to needs-you.
+    // Adaptive steps (P24-S05): errored with the budget spent → step up into a FRESH session on the
+    // new tier, budget reset. Top tier falls through to needs-you.
     if (isError && this._stepUp(stepId, 'errored')) {
       this._retries = 0;
       return this._startSession(stepId, this._stepPrompt(), null);
     }
-    // §Owner reply (D-119): once the owner replied in this step, a clean end waits on them instead.
-    if (!isError && !this.ownerReplied && !this._needsOwner() && this._stepUp(stepId, 'unfinished')) {
+    // §Clean-stop nudge (D-126): an adaptive step that stops clean — no NEEDS OWNER: line, no owner
+    // reply in this step (§Owner reply, D-119) — is RESUMED once on the SAME tier with NUDGE_PROMPT.
+    // The second clean stop waits on the owner. A clean stop never climbs a tier.
+    const a = this._adaptive;
+    if (!isError && a && !a.tags.ownerGate && !this._nudged && !this.ownerReplied && !this._needsOwner()) {
+      this._nudged = true;
+      this.appendLedger(this.project.path, { kind: 'nudge', stepId, at: new Date(this.now()).toISOString() });
+      this.emit('status', { state: 'running', step: stepId,
+        detail: `${stepId} ended without advancing NEXT — nudging it once to finish${this._excerpt()}` });
       const id = this._provider.currentSessionId(this.id);
       this._provider.stop(this.id);
-      return this._startSession(stepId, adaptive.ESCALATE_PROMPT, id);
+      return this._startSession(stepId, adaptive.NUDGE_PROMPT, id);
     }
     this.needsYou = true;
     const detail = isError
@@ -795,7 +803,7 @@ class Runner extends EventEmitter {
 ${this._lastText}`);
   }
 
-  // What the turn last said, for the `unfinished` status (P26-S04): one line, first 100 chars.
+  // What the turn last said, for the nudge status (P26-S04): one line, first 100 chars.
   _excerpt() {
     const t = ((this._lastResult && this._lastResult.text) || this._lastText || '').replace(/\s+/g, ' ').trim();
     return t ? `: "${t.slice(0, 100)}${t.length > 100 ? '…' : ''}"` : '';
@@ -963,7 +971,7 @@ ${this._lastText}`);
   // turn-end (its own wrapper) stays matched too.
   answer(text) {
     this.needsYou = false;
-    this.ownerReplied = true; // §Owner reply: no `unfinished` step-up for the rest of this step
+    this.ownerReplied = true; // §Owner reply: no clean-stop nudge for the rest of this step
     clearTimeout(this._finalizeTimer); // typing during the settle window holds it & continues the session
     this.finalizing = false;
     // A composer send while paused is an explicit resume (D-027): clear the holds so the follow-up

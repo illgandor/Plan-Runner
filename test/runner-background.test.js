@@ -116,7 +116,9 @@ test('(b) a clean result with tasks live never escalates; the last hand-back is 
     assert.strictEqual(r.needsYou, false);
     // The critic hands back and the set empties; that turn ends without advancing → today's path.
     s.push(done('k1', 'a1'), { type: 'background-tasks', taskIds: [] }, text('Critic clean.'), result());
-    assert.strictEqual(r.ledger.filter((x) => x.kind === 'escalation').length, 1, 'now it is judged as today');
+    // P28-S02: "today" is now the one clean-stop nudge, never a step-up (§Clean-stop nudge).
+    assert.strictEqual(r.ledger.filter((x) => x.kind === 'nudge').length, 1, 'now it is judged as today');
+    assert.strictEqual(r.ledger.filter((x) => x.kind === 'escalation').length, 0);
   } finally { s.restore(); }
 });
 

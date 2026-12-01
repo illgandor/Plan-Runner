@@ -75,13 +75,14 @@ that third bar is hidden there and a plain token counter is shown alongside inst
 A plan can pick each step's model and effort itself: `master-plan` asks when it writes the
 plan, and on "on" tags every step heading (`[model: sonnet]` `[effort: medium]`). **Tags win**
 over the dropdown; an untagged plan runs on the dropdown exactly as before. If a tagged step
-errors out, ends without finishing, or is stuck, Plan Runner retries it **one tier up** — Haiku →
-Sonnet → Opus → Fable (Codex tops out at its Opus equivalent) — before it stops for you.
-Owner-gated steps never escalate, and neither does a step whose last turn ends on a line starting
-`NEEDS OWNER:` — every step's prompt tells the session that rule, so a deliberate stop waits for
-you instead of costing a turn on the next tier. Once you reply during a step (`answer()` sets
-`ownerReplied`), a turn that then ends without finishing waits on you for the rest of that step —
-it is never handed to the next tier as `unfinished`.
+errors out or is stuck, Plan Runner retries it **one tier up** — Haiku → Sonnet → Opus → Fable
+(Codex tops out at its Opus equivalent) — before it stops for you. A tagged step that just stops
+without finishing is **nudged once** on the same model to carry on, and if it stops again it
+waits for you; a stop never climbs a tier. Owner-gated steps never escalate or get nudged, and
+neither does a step whose last turn ends on a line starting `NEEDS OWNER:` — every step's prompt
+tells the session that rule, so a deliberate stop waits for you straight away. Once you reply
+during a step (`answer()` sets `ownerReplied`), a turn that then ends without finishing waits on
+you for the rest of that step — no nudge.
 
 ## Panel features
 

@@ -8,7 +8,7 @@ const path = require('path');
 
 const TIERS = ['haiku', 'sonnet', 'opus', 'fable'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const REASONS = ['errored', 'unfinished', 'stuck'];
+const REASONS = ['errored', 'stuck'];
 
 // tier → the model id each provider takes (D-104). Codex has no fable, so opus is its top.
 const MODELS = {
@@ -16,11 +16,14 @@ const MODELS = {
   codex: { haiku: 'gpt-5.6-luna', sonnet: 'gpt-5.6-terra', opus: 'gpt-5.6-sol', fable: 'gpt-5.6-sol' },
 };
 
-const ESCALATE_PROMPT = 'A stronger model is taking over this step. Re-read the step and PROGRESS.md, '
-  + 'check what the previous attempt already did (git status, git log), then finish the step and close '
-  + 'it out exactly as the next-step skill requires. If it genuinely cannot finish without the owner '
-  + '(an owner-only action, a missing credential, an unruled decision), end your turn with a line that '
-  + 'starts NEEDS OWNER: and the reason.';
+// §Clean-stop nudge (P28-S02, D-126): a clean unfinished stop is resumed ONCE on the same tier with
+// this prompt, then waits. `unfinished` is no longer an escalation reason (old ledger rows still count
+// in reachedTier, which never reads the reason).
+const NUDGE_PROMPT = "Plan Runner: your turn ended but PROGRESS.md's NEXT pointer has not moved, so this step "
+  + 'is not closed out. If the step is not finished, carry on and finish it, closing out exactly as the '
+  + 'next-step skill requires. If you cannot finish without the owner (an owner-only action, a missing '
+  + 'credential, an unruled decision, a question only the owner can answer), end your turn with a line '
+  + 'that starts NEEDS OWNER: and the reason.';
 
 // The pointer's leading step id — `P05-S71 — Pick the model` → `P05-S71` — or null (A-P24-03).
 // One matcher for the heading lookup below and every claim call (P28-S01, §Claim scope).
@@ -85,4 +88,4 @@ function reachedTier(records, stepId) {
   return best < 0 ? null : TIERS[best];
 }
 
-module.exports = { TIERS, EFFORTS, ESCALATE_PROMPT, leadingStepId, stepTags, resolve, stepUp, escalationRecord, reachedTier };
+module.exports = { TIERS, EFFORTS, NUDGE_PROMPT, leadingStepId, stepTags, resolve, stepUp, escalationRecord, reachedTier };

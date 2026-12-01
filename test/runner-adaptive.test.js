@@ -217,14 +217,15 @@ function drive(t, p, script) {
     r.start();
     for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
     const ups = r.ledger.filter((x) => x.kind === 'escalation');
-    return { r, calls: stub.calls, statuses, ups };
+    const nudges = r.ledger.filter((x) => x.kind === 'nudge');
+    return { r, calls: stub.calls, statuses, ups, nudges };
   } finally { stub.restore(); t.mock.timers.reset(); }
 }
 
 const SONNET = '  `[model: sonnet]`  `[effort: medium]`';
 const OPUS = { claude: 'opus[1m]', codex: 'gpt-5.6-sol' };
 const { STEP_PROMPT } = require('../src/constants');
-const { ESCALATE_PROMPT } = require('../src/adaptive');
+const { NUDGE_PROMPT } = require('../src/adaptive');
 const ERR3 = ['error', 'error', 'error'];
 const hops = (ups) => ups.map(({ from, to, reason }) => [from, to, reason]);
 
@@ -243,27 +244,39 @@ for (const engine of ['claude', 'codex']) {
     assert.equal(r.needsYou, false);
   });
 
-  test(`unfinished (${engine}): a clean end with the pointer unchanged RESUMES the session one tier up`, (t) => {
-    const { r, calls, ups } = drive(t, tempProject(engine, SONNET), ['idle', 'live']);
+  // ---- P28-S02: a clean stop gets one nudge, then waits (D-126, CONTRACTS §Clean-stop nudge) ----
+  test(`nudge (${engine}): the first clean end RESUMES the same session on the SAME tier with NUDGE_PROMPT`, (t) => {
+    const { r, calls, ups, nudges } = drive(t, tempProject(engine, SONNET), ['idle', 'live']);
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1].options, { model: OPUS[engine], effort: 'high', permissionMode: 'auto',
-      maxTurns: 50, resume: 'sess-1' }, 'same session id, new tier');
-    assert.equal(calls[1].prompt, ESCALATE_PROMPT);
-    assert.deepEqual(hops(ups), [['sonnet', 'opus', 'unfinished']]);
+    assert.deepEqual(calls[1].options, { ...calls[0].options, resume: 'sess-1' }, 'same session id, same tier');
+    assert.equal(calls[1].prompt, NUDGE_PROMPT);
+    assert.equal(ups.length, 0, 'no escalation record');
+    assert.deepEqual(nudges.map(({ kind, stepId }) => [kind, stepId]), [['nudge', 'P05-S03']]);
+    assert.equal(typeof nudges[0].at, 'string');
     assert.equal(r.needsYou, false);
   });
 
-  test(`unfinished (${engine}): the status says why it stepped up and what the turn last said`, (t) => {
-    const { statuses } = drive(t, tempProject(engine, SONNET), ['quit', 'live']);
-    const flat = QUIT.replace(/\s+/g, ' ');
-    assert.ok(statuses.some((s) => s.detail === 'P05-S03 ended without advancing NEXT and without a NEEDS OWNER: '
-      + `line — stepping up to opus: "${flat.slice(0, 100)}…"`), statuses.map((s) => s.detail).join('\n'));
+  test(`nudge (${engine}): the second clean end waits on the owner with today's text`, (t) => {
+    const { r, calls, statuses, ups, nudges } = drive(t, tempProject(engine, SONNET), ['idle', 'idle']);
+    assert.equal(calls.length, 2);
+    assert.equal(nudges.length, 1);
+    assert.equal(ups.length, 0);
+    assert.ok(r.needsYou);
+    assert.equal(statuses[statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
   });
 
-  test(`NEEDS OWNER (${engine}): a turn ending on it is never escalated — needs-you as today`, (t) => {
-    const { r, calls, ups } = drive(t, tempProject(engine, SONNET), ['owner']);
+  test(`nudge (${engine}): the status says it is nudging and what the turn last said`, (t) => {
+    const { statuses } = drive(t, tempProject(engine, SONNET), ['quit', 'live']);
+    const flat = QUIT.replace(/\s+/g, ' ');
+    assert.ok(statuses.some((s) => s.detail === 'P05-S03 ended without advancing NEXT — nudging it once to '
+      + `finish: "${flat.slice(0, 100)}…"`), statuses.map((s) => s.detail).join('\n'));
+  });
+
+  test(`NEEDS OWNER (${engine}): a turn ending on it is never nudged or escalated — needs-you as today`, (t) => {
+    const { r, calls, ups, nudges } = drive(t, tempProject(engine, SONNET), ['owner']);
     assert.equal(calls.length, 1);
     assert.equal(ups.length, 0);
+    assert.equal(nudges.length, 0);
     assert.ok(r.needsYou);
   });
 
@@ -295,6 +308,7 @@ for (const engine of ['claude', 'codex']) {
     assert.equal(idle.statuses[idle.statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
     for (const run of [err, idle]) {
       assert.equal(run.ups.length, 0);
+      assert.equal(run.nudges.length, 0, 'an untagged step is never nudged');
       assert.ok(run.calls.every((c) => c.options.model === p.model));
     }
   });
@@ -317,14 +331,41 @@ test('the Claude ladder climbs one tier per trigger to fable, then needs-you exa
     'P05-S03: errored (retried 2×) — answer in the panel to continue, or Stop');
 });
 
-test('top tier, unfinished: a tagged fable step that stops clean is needs-you, no record', (t) => {
-  const { r, ups } = drive(t, tempProject('claude', '  `[model: fable]`  `[effort: high]`'), ['idle']);
+test('top tier: a tagged fable step that stops clean is nudged once on fable, then needs-you', (t) => {
+  const FABLE = '  `[model: fable]`  `[effort: high]`';
+  const { r, calls, ups, nudges } = drive(t, tempProject('claude', FABLE), ['idle', 'idle']);
+  assert.deepEqual(calls.map((c) => c.options.model), ['fable', 'fable']);
   assert.equal(ups.length, 0);
+  assert.equal(nudges.length, 1);
+  assert.ok(r.needsYou);
+});
+
+test('a nudged step that then advances: done on its own tier, no escalation counted', (t) => {
+  const { r } = drive(t, tempProject('claude', SONNET), ['idle', 'advance', 'live']);
+  const done = r.ledger.find((x) => x.outcome === 'done');
+  assert.equal(done.model, 'sonnet');
+  assert.equal(done.escalations, 0);
+});
+
+test('the next step can be nudged again — the flag resets per step', (t) => {
+  const p = tempProject('claude', SONNET);
+  fs.appendFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
+    `${HEAD.replace('P05-S03', 'P05-S04')}${SONNET}\nbody\n`);
+  const { r, calls, nudges } = drive(t, p, ['idle', 'advance', 'idle', 'live']);
+  assert.deepEqual(nudges.map((n) => n.stepId), ['P05-S03', 'P05-S04']);
+  assert.equal(calls[calls.length - 1].prompt, NUDGE_PROMPT);
+  assert.equal(r.needsYou, false);
+});
+
+test('an error retry inside the step keeps the nudge flag: one nudge per step, not per session', (t) => {
+  const { r, calls, nudges } = drive(t, tempProject('claude', SONNET), ['idle', 'error', 'idle']);
+  assert.equal(calls.length, 3, 'start, the nudge (errors), a fresh retry (stops clean)');
+  assert.equal(nudges.length, 1);
   assert.ok(r.needsYou);
 });
 
 test('the done record names the tier it finished on and counts the escalation', (t) => {
-  const { r } = drive(t, tempProject('claude', SONNET), ['idle', 'advance', 'live']);
+  const { r } = drive(t, tempProject('claude', SONNET), [...ERR3, 'advance', 'live']);
   const done = r.ledger.find((x) => x.outcome === 'done');
   assert.equal(done.model, 'opus[1m]');
   assert.equal(done.effort, 'high');
@@ -363,35 +404,39 @@ function driveReply(t, p, script, reply) {
     r.answer('explain the issues to me so I can decide');
     for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
     const ups = r.ledger.filter((x) => x.kind === 'escalation');
-    return { r, calls: stub.calls, statuses, ups };
+    const nudges = r.ledger.filter((x) => x.kind === 'nudge');
+    return { r, calls: stub.calls, statuses, ups, nudges };
   } finally { stub.restore(); t.mock.timers.reset(); }
 }
 
 for (const engine of ['claude', 'codex']) {
   test(`(a) owner reply (${engine}): NEEDS OWNER, a reply, a clean end → needs-you, no escalation`, (t) => {
-    const { r, calls, statuses, ups } = driveReply(t, tempProject(engine, SONNET), ['owner'], 'idle');
-    assert.deepEqual(calls.map((c) => c.kind), ['start', 'chat'], 'no resume onto a new tier');
+    const { r, calls, statuses, ups, nudges } = driveReply(t, tempProject(engine, SONNET), ['owner'], 'idle');
+    assert.deepEqual(calls.map((c) => c.kind), ['start', 'chat'], 'no resume, no nudge');
     assert.equal(ups.length, 0, 'no escalation record');
+    assert.equal(nudges.length, 0, 'no nudge record');
     assert.ok(r.needsYou);
     assert.equal(r.ownerReplied, true);
     assert.equal(statuses[statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
   });
 }
 
-test('(b) no reply: a clean end with the pointer unchanged still steps up `unfinished`', (t) => {
-  const { r, ups } = drive(t, tempProject('claude', SONNET), ['idle', 'live']);
+test('(b) no reply: a clean end with the pointer unchanged is nudged (P28-S02 replaced the step-up)', (t) => {
+  const { r, ups, nudges } = drive(t, tempProject('claude', SONNET), ['idle', 'live']);
   assert.equal(r.ownerReplied, false);
-  assert.deepEqual(hops(ups), [['sonnet', 'opus', 'unfinished']]);
+  assert.equal(ups.length, 0);
+  assert.equal(nudges.length, 1);
 });
 
-test('(c) the step after a replied one escalates `unfinished` again — the flag resets per step', (t) => {
+test('(c) the step after a replied one is nudged again — the flag resets per step', (t) => {
   const p = tempProject('claude', SONNET);
   fs.appendFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
     `${HEAD.replace('P05-S03', 'P05-S04')}${SONNET}\nbody\n`);
-  const { r, calls, ups } = driveReply(t, p, ['owner', 'idle', 'live'], 'advance');
+  const { r, calls, ups, nudges } = driveReply(t, p, ['owner', 'idle', 'live'], 'advance');
   assert.equal(r.ownerReplied, false);
-  assert.deepEqual(ups.map(({ stepId, reason }) => [stepId, reason]), [['P05-S04', 'unfinished']]);
-  assert.equal(calls[calls.length - 1].prompt, ESCALATE_PROMPT);
+  assert.equal(ups.length, 0);
+  assert.deepEqual(nudges.map((n) => n.stepId), ['P05-S04']);
+  assert.equal(calls[calls.length - 1].prompt, NUDGE_PROMPT);
 });
 
 test('(d) errored with the budget spent after a reply → today\'s `errored` step-up, flag kept', (t) => {

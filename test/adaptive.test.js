@@ -98,9 +98,11 @@ test('escalationRecord + reachedTier', () => {
   assert.deepStrictEqual(A.escalationRecord('P05-S03', 'haiku', 'sonnet', 'errored', 't0'),
     { kind: 'escalation', stepId: 'P05-S03', from: 'haiku', to: 'sonnet', reason: 'errored', at: 't0' });
   assert.throws(() => A.escalationRecord('P05-S03', 'haiku', 'sonnet', 'bored', 't0'));
+  // §Clean-stop nudge (P28-S02): `unfinished` is never written again, but an old row still counts.
+  assert.throws(() => A.escalationRecord('P05-S03', 'sonnet', 'opus', 'unfinished', 't0'));
   const recs = [
     { kind: 'step', stepId: 'P05-S03', model: 'fable' },
-    A.escalationRecord('P05-S03', 'sonnet', 'opus', 'unfinished', 't2'),
+    { kind: 'escalation', stepId: 'P05-S03', from: 'sonnet', to: 'opus', reason: 'unfinished', at: 't2' },
     A.escalationRecord('P05-S03', 'haiku', 'sonnet', 'stuck', 't1'),
     A.escalationRecord('P05-S04', 'opus', 'fable', 'errored', 't3'),
   ];
@@ -109,9 +111,13 @@ test('escalationRecord + reachedTier', () => {
   assert.strictEqual(A.reachedTier(undefined, 'P05-S03'), null);
 });
 
-test('ESCALATE_PROMPT is the frozen text', () => {
-  assert.match(A.ESCALATE_PROMPT, /^A stronger model is taking over this step\./);
-  assert.match(A.ESCALATE_PROMPT, /starts NEEDS OWNER: and the reason\.$/);
+test('NUDGE_PROMPT is the frozen text (§Clean-stop nudge); ESCALATE_PROMPT is gone', () => {
+  assert.strictEqual(A.NUDGE_PROMPT, "Plan Runner: your turn ended but PROGRESS.md's NEXT pointer has not "
+    + 'moved, so this step is not closed out. If the step is not finished, carry on and finish it, closing '
+    + 'out exactly as the next-step skill requires. If you cannot finish without the owner (an owner-only '
+    + 'action, a missing credential, an unruled decision, a question only the owner can answer), end your '
+    + 'turn with a line that starts NEEDS OWNER: and the reason.');
+  assert.strictEqual(A.ESCALATE_PROMPT, undefined);
   assert.deepStrictEqual(A.TIERS, ['haiku', 'sonnet', 'opus', 'fable']);
   assert.deepStrictEqual(A.EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
 });
