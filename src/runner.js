@@ -298,7 +298,7 @@ class Runner extends EventEmitter {
     this.readLedger = readLedger;     // ledger reader feeding stuckSignal; overridable in tests
     this.headSha = headSha;           // base commit of a step attempt; overridable in tests
     this.openDiagnostic = openDiagnostic; // diagnosis artifact writer; overridable in tests
-    this._adaptive = null;       // the current step's {tags, model, effort, escalations} when tagged (P24-S04/S05)
+    this._adaptive = null;       // the current step's {tags, tagged, model, effort, escalations} when tagged (P24-S04/S05)
     this._lastText = '';         // the turn's last assistant text — where a `NEEDS OWNER:` line lands (P24-S05)
     this._bgTasks = new Set();   // live background task ids of the current step session (§Background tasks)
     this.bgIdleMs = BG_IDLE_MS;  // the waiting idle cap; overridable in tests
@@ -412,6 +412,7 @@ class Runner extends EventEmitter {
     this._tagClash = null;
     let tags = adaptive.stepTags(this.project.path, stepId, (files) => { this._tagClash = files; });
     if (!tags) return null;
+    const tagged = tags; // the heading as written — §Ledger truth's taggedModel/taggedEffort (P28-S05)
     const eng = this.project.engine || 'claude';
     const records = tags.ownerGate ? [] : this.readLedger(this.project.path);
     const reached = adaptive.reachedTier(records, stepId);
@@ -422,7 +423,7 @@ class Runner extends EventEmitter {
     }
     // escalations counts this step's records already in the ledger, so a restart's done record is honest.
     const escalations = records.filter((r) => r && r.kind === 'escalation' && r.stepId === stepId).length;
-    return { tags, ...adaptive.resolve(tags, eng), escalations };
+    return { tags, tagged, ...adaptive.resolve(tags, eng), escalations };
   }
 
   // Step up one tier (D-105, §Adaptive effort "The three triggers"). Adaptive, non-owner-gated steps
@@ -437,7 +438,7 @@ class Runner extends EventEmitter {
     if (!up) return false;
     this.appendLedger(this.project.path,
       adaptive.escalationRecord(stepId, a.tags.model, up.model, reason, new Date(this.now()).toISOString()));
-    this._adaptive = { tags: up, ...adaptive.resolve(up, eng), escalations: a.escalations + 1 };
+    this._adaptive = { ...a, tags: up, ...adaptive.resolve(up, eng), escalations: a.escalations + 1 };
     this.emit('status', { state: 'running', step: stepId,
       detail: `${stepId} did not finish on ${a.tags.model} — stepping up to ${up.model}` });
     return true;
@@ -604,6 +605,8 @@ class Runner extends EventEmitter {
     this._nudged = false;       // …and it has not been nudged yet (§Clean-stop nudge)
     this._stepStartedAtMs = this.now(); // true step start (retries reuse it, so the ledger spans them)
     this._stepRecorded = false; // §Ledger truth: this start has no done row yet
+    this._ownerWaitMs = 0; this._needsYouAt = null; // …and no owner wait or pause yet (P28-S05)
+    this._pausedMs = 0; this._pausedAt = null;
     this._lastResult = null;
     const sig = this._diagnose(stepId);
     if (sig) this._stepUp(stepId, 'stuck'); // trigger 3: once, before the session starts
@@ -699,6 +702,7 @@ class Runner extends EventEmitter {
     this._turnLive = true;
     if (!this.needsYou) return;
     this.needsYou = false;
+    this._endWaits();
     this.emit('status', { state: 'running', step: stepId, detail: `${stepId}: working again` });
   }
 
@@ -803,6 +807,7 @@ class Runner extends EventEmitter {
       return this._startSession(stepId, adaptive.NUDGE_PROMPT, id);
     }
     this.needsYou = true;
+    this._needsYouAt = this.now(); // §Ledger truth: the owner wait starts here, ends at the answer
     const detail = isError
       ? `${stepId}: errored (retried ${this._retries}×) — answer in the panel to continue, or Stop`
       : `${stepId}: waiting on you — answer in the panel`;
@@ -838,8 +843,19 @@ ${this._lastText}`);
       costUsd: r.costUsd != null ? r.costUsd : null,
       outcome: 'done',
       // Adaptive steps only (A-P24-01): an untagged record stays byte-identical; absent = false / 0.
-      ...(this._adaptive ? { adaptive: true, escalations: this._adaptive.escalations } : {}),
+      ...(this._adaptive ? { adaptive: true, escalations: this._adaptive.escalations,
+        taggedModel: this._adaptive.tagged.model, taggedEffort: this._adaptive.tagged.effort } : {}),
+      // §Ledger truth (P28-S05): only when they apply. Working time = endedAt − startedAt − both.
+      ...(this._ownerWaitMs ? { ownerWaitMs: this._ownerWaitMs } : {}),
+      ...(this._pausedMs ? { pausedMs: this._pausedMs } : {}),
     });
+  }
+
+  // Close any open needs-you or pause into this start's totals (§Ledger truth, P28-S05).
+  _endWaits() {
+    const now = this.now();
+    if (this._needsYouAt != null) { this._ownerWaitMs += now - this._needsYouAt; this._needsYouAt = null; }
+    if (this._pausedAt != null) { this._pausedMs += now - this._pausedAt; this._pausedAt = null; }
   }
 
   // Error retry (P05-S05): the errored session is already gone, so a bounded fresh session
@@ -959,6 +975,7 @@ ${this._lastText}`);
   _pause() {
     this._resumeId = this._provider.currentSessionId(this.id);
     this.paused = true;
+    this._pausedAt = this.now(); // §Ledger truth: pausedMs runs until _resume or an answer
     this._turnLive = false;
     clearTimeout(this._stallTimer); // no live turn to watch while paused
     clearTimeout(this._bgTimer); this._bgTimer = null; // interrupt stops background agents too (P26-S01 probe)
@@ -971,6 +988,7 @@ ${this._lastText}`);
   // Usage dropped back under while paused: re-enter the SAME step's session.
   _resume() {
     this.paused = false;
+    this._endWaits();
     this.emit('resumed', {});
     this.emit('status', { state: 'running', step: this.currentStep, detail: `Resuming ${this.currentStep}…` });
     this._startSession(this.currentStep, RESUME_PROMPT, this._resumeId);
@@ -984,6 +1002,7 @@ ${this._lastText}`);
   // turn-end (its own wrapper) stays matched too.
   answer(text) {
     this.needsYou = false;
+    this._endWaits(); // the owner answered: the needs-you (or the pause) ends now
     this.ownerReplied = true; // §Owner reply: no clean-stop nudge for the rest of this step
     clearTimeout(this._finalizeTimer); // typing during the settle window holds it & continues the session
     this.finalizing = false;

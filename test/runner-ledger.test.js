@@ -178,3 +178,112 @@ test('a later start of the same step writes its own row', (t) => {
     assert.deepEqual(dones(r).map((rec) => rec.stepId), ['S1', 'S1'], 'one row per start');
   } finally { s.restore(); }
 });
+
+// §Ledger truth "New fields" (P28-S05, research 15 §2): the row says which model the tag named and
+// how long the start sat in needs-you or paused. Each field is written only when it applies.
+const { MAX_RETRIES } = require('../src/runner');
+const T0 = Date.UTC(2026, 11, 1);
+const HOUR = 3600 * 1000;
+
+test('an untagged, unpaused, unanswered row is byte-identical to the pre-P28-S05 row', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const p = tempProject('S1');
+  const restore = fakeSession(p.path, 'none', { turnTokens: 4200, numTurns: 7, costUsd: 0.12 });
+  try {
+    const r = heldRunner(p);
+    r.finalizeMs = 0;
+    r.now = () => T0;
+    r.start();
+    t.mock.timers.tick(0);
+    assert.equal(JSON.stringify(dones(r)[0]), '{"stepId":"S1","engine":"claude","model":"opus","effort":"high",'
+      + '"startedAt":"2026-12-01T00:00:00.000Z","endedAt":"2026-12-01T00:00:00.000Z","numTurns":7,"tokens":4200,'
+      + '"costUsd":0.12,"outcome":"done"}');
+  } finally { restore(); }
+});
+
+// One provider stub for the three runs below: each start()/chat() takes the next script entry —
+// 'error' errors the turn, 'idle' ends it clean with NEXT unchanged, 'advance' moves NEXT to none,
+// 'live' leaves it streaming.
+function scriptedSession(dir, script) {
+  const orig = {};
+  for (const k of ['start', 'chat', 'stop', 'interrupt', 'currentSessionId', 'defaultSend']) orig[k] = session[k];
+  session.defaultSend = () => {};
+  session.interrupt = () => {};
+  session.currentSessionId = () => 'sess';
+  session.stop = () => {};
+  session.start = session.chat = (args, hooks) => {
+    const what = script.shift() || 'live';
+    if (what === 'error') hooks.send('session:message', { msg: { type: 'error' } });
+    if (what === 'advance') fs.writeFileSync(path.join(dir, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: none\n');
+    if (what === 'idle' || what === 'advance') hooks.send('session:message', { msg: { type: 'result', text: '' } });
+    return {};
+  };
+  return () => { for (const k of Object.keys(orig)) session[k] = orig[k]; };
+}
+
+test('an escalated step\'s row has the tag\'s model and the model it ended on', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const p = tempProject('P05-S03');
+  fs.mkdirSync(path.join(p.path, 'planning', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
+    '#### [P05-S03] A step  `[M]`  `[deps: —]`  `[owner-gate: no]`  `[model: sonnet]`  `[effort: low]`\n');
+  const restore = scriptedSession(p.path, [...Array(MAX_RETRIES + 1).fill('error'), 'advance']);
+  try {
+    const r = heldRunner(p);
+    r.finalizeMs = 0;
+    r.retryBackoffMs = 0;
+    r.start();
+    for (let i = 0; i < 10; i++) t.mock.timers.tick(0);
+    const done = dones(r)[0];
+    assert.equal(done.escalations, 1, 'it stepped up once');
+    assert.equal(done.taggedModel, 'sonnet');
+    assert.equal(done.taggedEffort, 'low');
+    assert.equal(done.model, 'opus[1m]', 'model stays what the step ended on');
+    assert.equal(done.effort, 'high');
+  } finally { restore(); }
+});
+
+test('two hours in needs-you, then an answer → ownerWaitMs is the two hours', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const p = tempProject('S1');
+  const restore = scriptedSession(p.path, ['idle', 'advance']);
+  try {
+    const r = heldRunner(p);
+    r.finalizeMs = 0;
+    let clock = T0;
+    r.now = () => clock;
+    r.start();
+    t.mock.timers.tick(0);
+    assert.equal(r.needsYou, true, 'waiting on the owner');
+    clock += 2 * HOUR;
+    r.answer('go on');
+    clock += 5000; // the answered turn's own work is not owner wait
+    t.mock.timers.tick(0);
+    const done = dones(r)[0];
+    assert.equal(done.ownerWaitMs, 2 * HOUR);
+    assert.equal('pausedMs' in done, false, 'never paused → no field');
+  } finally { restore(); }
+});
+
+test('a usage pause mid-step → pausedMs is the time it was held', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const p = tempProject('S1');
+  const restore = scriptedSession(p.path, ['live', 'advance']);
+  try {
+    const r = heldRunner(p);
+    r.finalizeMs = 0;
+    let clock = T0, over = false;
+    r.now = () => clock;
+    r.usageGate = { isOverThreshold: () => over };
+    r.start();
+    t.mock.timers.tick(0);
+    over = true; r.onUsageUpdate();
+    assert.equal(r.paused, true, 'held on the usage gate');
+    clock += 30 * 60 * 1000;
+    over = false; r.onUsageUpdate(); // resumes the same session, which advances
+    t.mock.timers.tick(0);
+    const done = dones(r)[0];
+    assert.equal(done.pausedMs, 30 * 60 * 1000);
+    assert.equal('ownerWaitMs' in done, false, 'never in needs-you → no field');
+  } finally { restore(); }
+});
