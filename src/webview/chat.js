@@ -772,6 +772,7 @@
     '- **Start** begins the autonomous run at `PROGRESS.md`\'s next step.',
     '- Each step runs in its own fresh session; a commit + pointer-advance ends it.',
     '- When a step needs you, the status turns to **needs-you** — answer in the composer and the loop continues.',
+    '- An **owner step** (`[owner-gate: yes]` on its heading) starts no session: the run waits on you. Do it (see `OWNER_TODO.md`), then answer with what you saw — your answer starts the step with your report.',
     '- A step won\'t **start** on a checkout that is behind its remote, and won\'t **close** on uncommitted or unpushed work — the loop never builds on top of stranded commits.',
     '- On a two-driver (laned) project, a branch with **no upstream** won\'t start — it names the fix, `git push -u origin <branch>`.',
     '- On a two-driver project, a branch **behind `origin/main`** gets one warning per run (never a block) — pull main if the plan or contracts changed.',

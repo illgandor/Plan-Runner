@@ -40,6 +40,17 @@ const tag = (line, name) => (new RegExp(`\\[${name}:\\s*([^\\]\\s]+)\\s*\\]`).ex
 // only its leading id is used (A-P24-03). Of the `PLAN-<NN>-*.md` files, only those whose headings
 // hold the step count (P26-S03): two or more → null, and `onClash(files)` is told which.
 function stepTags(cwd, stepId, onClash) {
+  const line = stepHeading(cwd, stepId, onClash);
+  if (!line) return null;
+  const model = tag(line, 'model');
+    const effort = tag(line, 'effort');
+  if (!TIERS.includes(model) || !EFFORTS.includes(effort)) return null;
+  return { model, effort, ownerGate: tag(line, 'owner-gate') === 'yes' };
+}
+
+// The one heading lookup: the NEXT step's `#### [id]` line, or null (no id, no plan holding it, two
+// plans holding it — `onClash(files)` is told which — or any error).
+function stepHeading(cwd, stepId, onClash) {
   try {
     const id = leadingStepId(stepId);
     if (!id) return null;
@@ -50,13 +61,14 @@ function stepTags(cwd, stepId, onClash) {
       .map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/).find((l) => l.startsWith(head))])
       .filter(([, l]) => l);
     if (hits.length > 1 && onClash) onClash(hits.map(([f]) => f));
-    if (hits.length !== 1) return null;
-    const line = hits[0][1];
-    const model = tag(line, 'model');
-    const effort = tag(line, 'effort');
-    if (!TIERS.includes(model) || !EFFORTS.includes(effort)) return null;
-    return { model, effort, ownerGate: tag(line, 'owner-gate') === 'yes' };
+    return hits.length === 1 ? hits[0][1] : null;
   } catch { return null; }
+}
+
+// §Owner steps (P28-S06, D-127): `[owner-gate: yes]` on the NEXT step's heading, tagged or not.
+function ownerGated(cwd, stepId) {
+  const line = stepHeading(cwd, stepId);
+  return !!line && tag(line, 'owner-gate') === 'yes';
 }
 
 // tags → {model, effort} as the engine's provider takes them. Codex has no `max` effort.
@@ -88,4 +100,4 @@ function reachedTier(records, stepId) {
   return best < 0 ? null : TIERS[best];
 }
 
-module.exports = { TIERS, EFFORTS, NUDGE_PROMPT, leadingStepId, stepTags, resolve, stepUp, escalationRecord, reachedTier };
+module.exports = { TIERS, EFFORTS, NUDGE_PROMPT, leadingStepId, stepTags, ownerGated, resolve, stepUp, escalationRecord, reachedTier };

@@ -298,6 +298,7 @@ class Runner extends EventEmitter {
     this.readLedger = readLedger;     // ledger reader feeding stuckSignal; overridable in tests
     this.headSha = headSha;           // base commit of a step attempt; overridable in tests
     this.openDiagnostic = openDiagnostic; // diagnosis artifact writer; overridable in tests
+    this._ownerHold = null;      // the owner-gated pointer waiting on answer() (§Owner steps)
     this._adaptive = null;       // the current step's {tags, tagged, model, effort, escalations} when tagged (P24-S04/S05)
     this._lastText = '';         // the turn's last assistant text — where a `NEEDS OWNER:` line lands (P24-S05)
     this._bgTasks = new Set();   // live background task ids of the current step session (§Background tasks)
@@ -380,6 +381,7 @@ class Runner extends EventEmitter {
     this._advancedPlan = false;
     this.currentStep = null;
     this._adaptive = null;
+    this._ownerHold = null;
     this.emit('status', { state, detail });
     this.emit('done', { state, detail, startedAtMs: this._startedAtMs }); // sinceMs for the run digest (P09-S16)
   }
@@ -521,6 +523,16 @@ class Runner extends EventEmitter {
       return this._runMasterPlan();
     }
     this._adaptive = this._readAdaptive(next); // before the gate, so it asks about THIS step's model
+    // §Owner steps (P28-S06, D-127): the owner's step starts no session, writes no attempt and takes
+    // no claim — it waits in needs-you until answer() starts it with the owner's report. Before the
+    // usage gate too: nothing is spent while the owner works.
+    if (adaptive.ownerGated(this.project.path, next)) {
+      this._ownerHold = next;
+      this.currentStep = next;
+      this.needsYou = true;
+      return this.emit('status', { state: 'needs-you', step: next, detail: `${adaptive.leadingStepId(next)} is `
+        + 'yours — do it (see OWNER_TODO.md), then answer here with what you saw' });
+    }
     // Proactive gate: don't START a step while account usage is at/above threshold (port app gate).
     if (this._over()) {
       this.currentStep = next;
@@ -596,7 +608,10 @@ class Runner extends EventEmitter {
     catch { return false; }
   }
 
-  _runStep(stepId) {
+  // `report` = the owner's answer to an owner-step hold (§Owner steps); it rides every session of
+  // this start, retries included.
+  _runStep(stepId, report = null) {
+    this._ownerReport = report ? `\n\nThe owner's report for ${adaptive.leadingStepId(stepId)}: ${report}` : '';
     this.needsYou = false;
     this.paused = false;
     this._advancedPlan = false; // a real step to run → reset the master-plan-once guard
@@ -635,7 +650,8 @@ class Runner extends EventEmitter {
 
   // Codex ends turns early — nudge it to run the whole step to a pointer-advance (Fix P0.1.10).
   _stepPrompt() {
-    return STEP_PROMPT + ((this.project.engine || 'claude') === 'codex' ? CODEX_STEP_SUFFIX : '');
+    return STEP_PROMPT + ((this.project.engine || 'claude') === 'codex' ? CODEX_STEP_SUFFIX : '')
+      + (this._ownerReport || '');
   }
 
   // Plan boundary (P02-S08): one FRESH session running the master-plan skill to close the
@@ -1001,6 +1017,12 @@ ${this._lastText}`);
   // Reuse the current generation (no bump): the step's session is still valid, so a live Claude
   // turn-end (its own wrapper) stays matched too.
   answer(text) {
+    // Holding an owner step (§Owner steps): the answer IS the step's start, its text the report.
+    if (this._ownerHold) {
+      const held = this._ownerHold;
+      this._ownerHold = null;
+      return this._runStep(held, text);
+    }
     this.needsYou = false;
     this._endWaits(); // the owner answered: the needs-you (or the pause) ends now
     this.ownerReplied = true; // §Owner reply: no clean-stop nudge for the rest of this step

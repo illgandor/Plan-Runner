@@ -290,11 +290,20 @@ for (const engine of ['claude', 'codex']) {
   });
 
   test(`owner-gated (${engine}): a tagged [owner-gate: yes] step never steps up`, (t) => {
+    // §Owner steps (P28-S06): it holds with no session first; the owner's answer starts it.
     const head = HEAD.replace('owner-gate: no', 'owner-gate: yes');
-    const { r, calls, ups } = drive(t, tempProject(engine, SONNET, null, head), [...ERR3]);
-    assert.equal(calls.length, 3);
-    assert.equal(ups.length, 0);
-    assert.ok(r.needsYou);
+    t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+    const stub = stubProviders([...ERR3]);
+    try {
+      const r = runner(tempProject(engine, SONNET, null, head));
+      r.start();
+      assert.equal(stub.calls.length, 0, 'held: no session yet');
+      r.answer('done it');
+      for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+      assert.equal(stub.calls.length, 3);
+      assert.equal(r.ledger.filter((x) => x.kind === 'escalation').length, 0);
+      assert.ok(r.needsYou);
+    } finally { stub.restore(); t.mock.timers.reset(); }
   });
 
   test(`untagged (${engine}): every failure path is exactly as before — no escalation, no record`, (t) => {
