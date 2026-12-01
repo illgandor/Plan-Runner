@@ -127,9 +127,10 @@ function renderUsage(users) {
 // label (D-090) — a peer who never said gets no badge, never "no claim". Wording mirrors the panel's
 // presence-view.js; the lane prints only when it is not the name already in the row (D-079 makes
 // them the same string for our own client, so both would read "Reno · lane Reno").
+// P28-S11: `plan` is the driver's combined count across lanes, already a formed phrase.
 function badge(l) {
   return [l.lane && l.lane !== l.user ? 'lane ' + l.lane : null,
-    l.claim ? 'holds ' + l.claim : null].filter(Boolean).join(' · ');
+    l.claim ? 'holds ' + l.claim : null, l.plan || null].filter(Boolean).join(' · ');
 }
 
 function render(projects) {

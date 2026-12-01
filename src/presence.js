@@ -11,6 +11,7 @@ const { leadingStepId } = require('./adaptive');
 const { readPointer } = require('./progress');
 
 const TIMEOUT_MS = 5000; // §Presence: hard per-request timeout, <=5s
+const PLAN_MAX = 60;     // §Lane count: the heartbeat's optional `plan`, server-bounded at the same 60
 
 // §Presence D-044, amended A-P10-09. `running` used to be everything that wasn't `idle`, and the
 // caller derived it from "does this panel have a step id" — so a step waiting on an answer, or held
@@ -71,7 +72,7 @@ function claimStep(claim) {
 }
 
 // Fire-and-forget: POST /heartbeat -> 204. Returns true on success, null on anything else.
-async function heartbeat({ state, step, lane, claim } = {}, opts = {}) {
+async function heartbeat({ state, step, lane, claim, plan } = {}, opts = {}) {
   const ctx = ready(opts);
   if (!ctx) return null;
   const doFetch = opts.fetch || globalThis.fetch;
@@ -83,6 +84,9 @@ async function heartbeat({ state, step, lane, claim } = {}, opts = {}) {
   // key asserts "no lane" where the truth is "this client never said". No lane ⇒ no claim either:
   // claims are inert without one (D-084), so an unlaned project beats exactly today's body.
   if (lane) { body.lane = lane; if (claim) body.claim = claim; }
+  // P28-S11 (§Lane count): the combined count, sent only when known. Over PLAN_MAX the server 400s
+  // the WHOLE beat, so an over-long one is dropped here rather than losing the driver's row.
+  if (typeof plan === 'string' && plan && plan.length <= PLAN_MAX) body.plan = plan;
   try {
     const res = await doFetch(`${ctx.cfg.url}/heartbeat`, {
       ...req(ctx.cfg, opts), method: 'POST', body: JSON.stringify(body),
@@ -186,9 +190,10 @@ function startPresence(opts = {}) {
   let refused = null; // the step this window was turned away from, or null; see setRefused below
   let told = null;    // the step already announced, so a repeat tick states a transition, not a fact
   let opt = opts; // opts + the resolved identity, so a tick spawns no git at all
+  let plan = null; // P28-S11: the combined lane count — rides the next tick like usage, never the key
 
   const tick = () => {
-    Promise.resolve(client.heartbeat(cur, opt)).catch(() => {});
+    Promise.resolve(client.heartbeat(plan ? { ...cur, plan } : cur, opt)).catch(() => {});
     Promise.resolve(client.peers(opt)).then(onPeers, () => {});
     if (usage) Promise.resolve(client.reportUsage(usage, opt)).catch(() => {});
     // P20-S03: the handoff check rides THIS tick — no new timer, and no work at all until somebody
@@ -211,13 +216,14 @@ function startPresence(opts = {}) {
   function stop() { if (timer) clearTimer(timer); timer = null; last = null; }
   // Hidden panel, no config or no git remote → no timer and no request at all (D-039). ready() is
   // two git execs, so it is resolved once per loop; a settings edit disposes the loop instead.
-  function update({ visible, state, step, lane, claim } = {}) {
+  function update({ visible, state, step, lane, claim, plan: count } = {}) {
     if (ok === null) {
       const ctx = ready(opts);
       ok = !!ctx;
       if (ctx) opt = { ...opts, ctx };
     }
     if (!ok) return;
+    plan = count || null; // D-053's reason: a count change must not re-arm the cadence
     // Only a LIVE run earns the 60s cadence; waiting and paused burn nothing, so they beat at the
     // idle 300s — still 3 beats inside the 900s expiry. A transition re-keys and ticks immediately
     // (below), so nobody waits five minutes to see that a step started asking.
@@ -242,5 +248,5 @@ function startPresence(opts = {}) {
 
 module.exports = {
   heartbeat, peers, reportUsage, displayName, startPresence, runState, claimStep,
-  claimFree, handoffOpen, TIMEOUT_MS, RUNNING_MS, IDLE_MS, STATES,
+  claimFree, handoffOpen, TIMEOUT_MS, RUNNING_MS, IDLE_MS, STATES, PLAN_MAX,
 };

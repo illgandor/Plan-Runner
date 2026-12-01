@@ -145,7 +145,9 @@ function syncPresence() {
   // is a copy some other event has to remember to clear, and the one that forgets ships a stale lock.
   presence.update({ visible: !!(view && view.visible), step: runningStep,
     state: runState({ step: runningStep, paused: runner?.paused, needsYou: runner?.needsYou }),
-    lane: p.lane || null, claim: claimStep(runner?._claim) });
+    lane: p.lane || null, claim: claimStep(runner?._claim),
+    // P28-S11 (§Lane count): the same combined text the status bar shows; absent when unknown.
+    plan: laneCount && laneCount.path === p.path ? laneCount.text : null });
 }
 
 // One OS notification per transition (needs-you/paused warn, done info). Dedupe on `key` so a
@@ -187,6 +189,7 @@ function refreshLanes() {
     laneCount = c ? { path: p.path, text: c } : null;
     updateStatusBar();
     postSplash(p);
+    syncPresence(); // P28-S11: hands the count to the loop; the next beat carries it
   });
 }
 

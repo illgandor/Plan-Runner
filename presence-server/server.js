@@ -156,10 +156,14 @@ const STATES = new Set(['running', 'waiting', 'paused', 'idle']);
 // bounded HERE rather than left unknown-and-unbounded: from the moment a field is stored it reaches
 // the live map and the dashboard by `step`'s path, so it needs `step`'s ceiling.
 const opt = (v) => v === null || v === undefined || str(v, 0);
+// P28-S11 (§Lane count): the driver's combined count across lanes — the panel's own status text,
+// so it gets a tighter ceiling than `step`'s; the client never sends one longer.
+const PLAN_MAX = 60;
+const optPlan = (v) => opt(v) && (v == null || v.length <= PLAN_MAX);
 function valid(b) {
   return !!b && typeof b === 'object'
     && str(b.project) && str(b.user)
-    && opt(b.step) && opt(b.lane) && opt(b.claim)
+    && opt(b.step) && opt(b.lane) && opt(b.claim) && optPlan(b.plan)
     && STATES.has(b.state);
 }
 
@@ -242,6 +246,7 @@ function createServer({
         // `lane: null` key would read as "no lane" where the truth is "this client never said".
         if (body.lane != null) rec.lane = body.lane;
         if (body.claim != null) rec.claim = body.claim;
+        if (body.plan) rec.plan = body.plan;   // P28-S11: live-only, like lane — a count goes stale
         users.set(body.user, rec);
 
         // HISTORY: lastSeen tracks any beat; lastRunning and `step` only advance on a RUNNING one,

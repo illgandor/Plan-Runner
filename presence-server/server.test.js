@@ -108,6 +108,27 @@ test('lane and claim ride the beat, are mirrored into peers, and absence keeps t
   } finally { await s.close(); }
 });
 
+// P28-S11 (§Lane count): the combined count rides the beat like `lane` — live-only, absent when unsaid.
+test('plan rides the beat into peers, stays out of history, and over 60 chars is a 400', async () => {
+  const s = await start({ now: () => 3000 });
+  try {
+    const plan = 'PLAN-05: 49/90 across all lanes';
+    assert.strictEqual((await s.beat({ project: PROJECT, user: 'Tyler', step: 'P05-S50',
+      state: 'running', lane: 'Tyler', plan })).status, 204);
+    assert.strictEqual((await s.beat({ project: PROJECT, user: 'Reno', step: null, state: 'idle' })).status, 204);
+    const peers = (await (await s.peers()).json()).peers;
+    assert.strictEqual(peers.find((p) => p.user === 'Tyler').plan, plan);
+    assert.ok(!('plan' in peers.find((p) => p.user === 'Reno')), 'never said → absent, not null');
+    const rows = (await (await s.projects()).json()).projects[0].people;
+    assert.ok(rows.every((r) => !('plan' in r)), 'a count is live-only, never history');
+
+    assert.strictEqual((await s.beat({ project: PROJECT, user: 'Mallory', state: 'idle',
+      plan: 'X'.repeat(61) })).status, 400);
+    assert.strictEqual((await s.beat({ project: PROJECT, user: 'Mallory', state: 'idle',
+      plan: 'X'.repeat(60) })).status, 204);
+  } finally { await s.close(); }
+});
+
 // The delta must NOT have grown the enum (D-089) — asserted here so a later step cannot quietly add one.
 test('STATES is unchanged by the lane/claim delta', async () => {
   const s = await start();
@@ -504,6 +525,9 @@ test('the dashboard badge prints a claim, prints a differing lane, and stays sil
   assert.strictEqual(badge({ user: 'reno', lane: 'reno', claim: 'P20-S04' }), 'holds P20-S04');
   assert.strictEqual(badge({ user: 'reno' }), '');            // never said → no badge (D-090)
   assert.strictEqual(badge({ user: 'reno', lane: 'reno' }), '');
+  // P28-S11: the combined count prints as given, last.
+  assert.strictEqual(badge({ user: 'reno', lane: 'reno', claim: 'P05-S50', plan: 'PLAN-05: 49/90 across all lanes' }),
+    'holds P05-S50 · PLAN-05: 49/90 across all lanes');
   // Remote input in, remote input out: badge() only joins. Escaping is el()'s textContent, asserted
   // by the innerHTML guard above — this proves the value is never pre-formatted into markup.
   const evil = '<img src=x onerror=alert(1)>';

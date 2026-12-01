@@ -318,6 +318,36 @@ test('the beat carries lane and claim when laned, and neither key at all without
   } finally { server.close(); }
 });
 
+// P28-S11 (§Lane count): the combined count rides the beat only when known and within the server's 60.
+test('the beat carries plan when known, and no plan key at all when not (or when over 60)', async () => {
+  const bodies = [];
+  const { server, url } = await serve((rq, rs) => {
+    let body = '';
+    rq.on('data', (c) => { body += c; });
+    rq.on('end', () => { bodies.push(JSON.parse(body)); rs.writeHead(204).end(); });
+  });
+  try {
+    await heartbeat({ state: 'running', step: 'P05-S50', lane: 'reno', plan: 'PLAN-05: 49/90 across all lanes' },
+      opts(url, { settings: { url, token: 'sekret', name: 'reno' } }));
+    assert.strictEqual(bodies[0].plan, 'PLAN-05: 49/90 across all lanes');
+    await heartbeat({ state: 'idle', plan: null }, opts(url));
+    assert.ok(!('plan' in bodies[1]), 'unknown → absent (D-090)');
+    await heartbeat({ state: 'idle', plan: 'X'.repeat(61) }, opts(url));
+    assert.ok(!('plan' in bodies[2]), 'over 60 would 400 the whole beat — drop the field, keep the row');
+  } finally { server.close(); }
+});
+
+test('a plan count rides the next tick without re-keying the cadence', () => {
+  const { l, calls, live } = loop();
+  const beat = (plan) => l.update({ visible: true, state: 'running', step: 'P05-S50', lane: 'tyler', plan });
+  beat(null);
+  assert.ok(!('plan' in calls[0]));
+  beat('PLAN-05: 49/90 across all lanes');
+  assert.strictEqual(calls.length, 2, 'a count change alone does not re-arm or re-send');
+  live()[0].fn();
+  assert.strictEqual(calls[2].plan, 'PLAN-05: 49/90 across all lanes');
+});
+
 test('only a TAKEN claim is beaten as ours', () => {
   assert.strictEqual(claimStep({ step: 'P20-S02', verdict: 'taken' }), 'P20-S02');
   assert.strictEqual(claimStep({ step: 'P20-S02', verdict: 'held' }), null, 'that one is the other driver\'s');
