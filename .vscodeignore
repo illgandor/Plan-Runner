@@ -24,3 +24,5 @@ CLAUDE.md
 .github/**
 .claude/**
 *.vsix
+# PLAN-29 Orca spike (D-134) — never ships in the .vsix
+orca/**
