@@ -23,9 +23,11 @@ async function rig({ enabled = false } = {}) {
     host: { call: async (m, params) => {
       calls.push([m, params]);
       if (m === 'workspace.list') return { workspaces: [{ id: 'w-a', path: A }, { id: 'w-n', path: PLAIN }] };
-      if (m === 'settings.get') return { settings: { finalizeQuietSeconds: 30 } };
       return { ok: true };
     } },
+    // settings.js (S15) goes through Orca's worker helpers; the rig logs writes like host calls.
+    settings: { get: async () => ({ finalizeQuietSeconds: 30 }), onDidChange() {},
+      set: async (key, value) => { calls.push(['settings.set', { key, value }]); } },
     events: { on: (ev, fn) => { handlers[ev] = fn; return { dispose() {} }; } },
     commands: { register: (id, fn) => { registered[id] = fn; return { dispose() {} }; } },
     panels: { handle: (name, fn) => { requests[name] = fn; } },

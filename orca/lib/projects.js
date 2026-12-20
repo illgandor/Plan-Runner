@@ -7,6 +7,7 @@ const path = require('path');
 const { guard } = require('./guard');
 const { createReplay } = require('./replay');
 const { runState, claimStep } = require('../../src/presence');
+const { DEFAULTS } = require('./settings');
 
 // Runner events the panel renders, as VS Code's ensureRunner() posts them.
 const RUNNER_EVENTS = {
@@ -26,9 +27,11 @@ function createProjects({
   readPointer = require('../../src/progress').readPointer,
   usageFor = require('../../src/usage').usageFor,
   makeRunner = (project, usageGate) => new (require('../../src/runner').Runner)(project, { usageGate }),
-  // S15 hands this the real presence settings; until then an empty url keeps every loop dark (D-039).
   pendingFor = (p) => require('../../src/session').pending(p), // cards open before the record existed
-  makePresence = (rec, onPeers) => require('../../src/presence').startPresence({ settings: { url: '', token: '', name: '' }, cwd: rec.path, onPeers }),
+  settings = { get: (k) => DEFAULTS[k], token: () => '' },     // settings.js (S15); defaults keep presence dark (D-039)
+  state = null,                                                // state.js (S15); null = memory only
+  makePresence = (rec, onPeers) => require('../../src/presence').startPresence({ cwd: rec.path, onPeers,
+    settings: { url: settings.get('presenceUrl'), token: settings.token(), name: settings.get('presenceName') } }),
   log = console.error,
 }) {
   const records = new Map();    // path → record
@@ -44,12 +47,22 @@ function createProjects({
       rec = {
         path: p, name: path.basename(p), runner: null, presence: null, step: null,
         replay: createReplay({ seed: pendingFor(p) }),
-        state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // S15 persists it
+        state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // hydrate() persists it
         workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
       };
       records.set(p, rec);
     }
     return rec;
+  }
+
+  // Once per path: swap the memory default for the stored `ws:<path>:*` fields (S15), and bring an
+  // enabled project's presence loop back as VS Code's window reload would.
+  async function hydrate(p) {
+    const rec = record(p);
+    if (!state || rec.hydrated) return;
+    rec.hydrated = true;
+    rec.state = await state.load(p);
+    if (rec.state.enabled && !rec.presence) setEnabled(p, true);
   }
 
   // Worker → panel for ONE project: every item lands in that project's replay buffer, and only the
@@ -108,9 +121,14 @@ function createProjects({
     const pr = s.engine === 'claude';
     const model = pr && s.model === '(default)' ? 'opus[1m]' : s.model;
     const effort = pr && s.effort === '(default)' ? 'high' : s.effort;
-    return { id: rec.path, path: rec.path, name: rec.name, engine: s.engine, model, effort,
-      mode: s.mode, lane: '', maxTurns: 0, maxStepsPerRun: 0, stopAtTime: '' };
+    return { id: rec.path, path: rec.path, name: rec.name, engine: s.engine, model, effort, mode: s.mode,
+      lane: settings.get('presenceName'), maxTurns: settings.get('maxTurns'),
+      maxStepsPerRun: settings.get('maxStepsPerRun'), stopAtTime: settings.get('stopAtTime') };
   }
+  const timing = (r) => {
+    r.finalizeMs = settings.get('finalizeQuietSeconds') * 1000;
+    r.stallMs = settings.get('stallNotifySeconds') * 1000;
+  };
 
   // extension.js syncPresence() per project: `step` is runningStep (set by any status carrying one,
   // cleared by done); the runner's live flags say what that step is doing. Fire-and-forget (D-038).
@@ -132,6 +150,7 @@ function createProjects({
     if (rec.runner) { rec.runner.project = project(rec); return rec.runner; }
     if (!isMasterPlan(p)) return null;
     rec.runner = makeRunner(project(rec), usage(rec.state.engine));
+    timing(rec.runner);
     for (const [ev, toItem] of Object.entries(RUNNER_EVENTS))
       rec.runner.on(ev, guard((d) => postFor(p, toItem(d || {})), `runner.${ev}`, log));
     // Presence rides runner EVENTS (P10-S05): status/done/paused are the transitions, as on VS Code.
@@ -154,6 +173,20 @@ function createProjects({
       rec.runner?.abort();
     }
     postFor(p, { kind: 'enabled', value: rec.state.enabled });
+  }
+
+  // A setting changed (settings.js onChange) — what extension.js onDidChangeConfiguration re-applies
+  // per window, re-applied here per project. Usage thresholds and the config re-post are main.mjs's.
+  function applySetting(key) {
+    if (key === 'finalizeQuietSeconds' || key === 'stallNotifySeconds')
+      for (const rec of records.values()) if (rec.runner) timing(rec.runner);
+    // Presence settings are read once per loop — restart every enabled loop so the edit takes effect.
+    if (['presenceUrl', 'presenceToken', 'presenceName'].includes(key))
+      for (const rec of records.values()) {
+        if (!rec.presence) continue;
+        rec.presence.stop(); rec.presence = null;
+        setEnabled(rec.path, true);
+      }
   }
 
   // What a freshly loaded panel shows for the focused project: run controls, or the splash
@@ -189,6 +222,7 @@ function createProjects({
     let p = (id && workspaces.get(id)) || null;
     if (id && !p) { await refresh(); p = workspaces.get(id) || null; }
     if (p === focused) return;
+    if (p) await hydrate(p);
     focused = p;
     if (p) record(p);
     post({ kind: '__reload' }); // host-shim reloads; the fresh page's `ready` gets the new project
@@ -198,6 +232,7 @@ function createProjects({
   // (Orca sends the current context to every new subscriber) can already be joined.
   async function attach() {
     await refresh();
+    for (const p of new Set(workspaces.values())) await hydrate(p);
     const ev = orca.events;
     ev.on('workspace.created', guard((e) => add(e.workspaceListId || e.workspaceId, e.path), 'workspace.created', log));
     ev.on('workspace.removed', guard((e) => remove(e.workspaceListId || e.workspaceId), 'workspace.removed', log));
@@ -205,7 +240,8 @@ function createProjects({
   }
 
   return {
-    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, setVisible, opening, postFor, replay, answered,
+    attach, refresh, onChanged, sink, record, hydrate, runnerFor, setEnabled, setVisible, applySetting, opening,
+    postFor, replay, answered,
     project, usage, records, workspaces, focused: () => focused, visible: () => visible,
   };
 }

@@ -8,6 +8,7 @@
 const path = require('path');
 const { guard } = require('./guard');
 const { writeChunk } = require('./attach');
+const { createSettings } = require('./settings');
 
 const ENGINES = ['claude', 'codex'];
 
@@ -42,7 +43,9 @@ function installSkills(skills, force) {
 }
 
 // `post` records into the focused project's replay and posts; `send` only posts (main.mjs).
-function createRouter({ orca, projects, post, send = post, version = '', log = console.error, ...over }) {
+// `settings` = main.mjs's loaded settings.js cache (S15); reads never cost a host call.
+function createRouter({ orca, projects, post, send = post, version = '', log = console.error,
+  settings = createSettings({ orca, log }), ...over }) {
   const d = { ...defaults(), ...over };
   const { SETTING_SPEC, clampSetting } = d.settingSpec;
   const call = (method, params) => orca.host.call(method, params);
@@ -57,11 +60,6 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
   const running = (p) => !!runner(p)?.running;
   const wsId = (rec) => rec.workspaceIds.values().next().value || null;
 
-  async function settings() {
-    const r = await call('settings.get', {});
-    return (r && r.settings) || {};
-  }
-
   // extension.js clampSelections(): snap picks the engine no longer offers back to its first item.
   function clampSelections(rec) {
     const c = caps(rec), s = rec.state;
@@ -72,12 +70,12 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
   }
 
   async function configItem(rec) {
-    const c = caps(rec), s = rec.state, set = await settings();
+    const c = caps(rec), s = rec.state;
     return { kind: 'config', enabled: s.enabled, engine: s.engine, model: s.model, effort: s.effort, mode: s.mode,
       version, engines: ENGINES, models: c.models, efforts: c.efforts, modes: c.permissionModes,
       defaultModelResolved: null, defaultEffort: s.engine === 'claude' ? 'high' : null,
-      autoSkipQuestionSeconds: set.autoSkipQuestionSeconds ?? SETTING_SPEC.autoSkipQuestionSeconds.def,
-      finalizeQuietSeconds: set.finalizeQuietSeconds ?? SETTING_SPEC.finalizeQuietSeconds.def };
+      autoSkipQuestionSeconds: settings.get('autoSkipQuestionSeconds'),
+      finalizeQuietSeconds: settings.get('finalizeQuietSeconds') };
   }
   const sendConfig = async (rec) => post(await configItem(rec));
 
@@ -95,10 +93,9 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
   }
   const postUsage = (rec) => post(usageItem(rec));
 
-  async function postSettings() {
-    const set = await settings();
+  function postSettings() {
     const values = {};
-    for (const [key, spec] of Object.entries(SETTING_SPEC)) values[key] = set[key] ?? spec.def;
+    for (const key of Object.keys(SETTING_SPEC)) values[key] = settings.get(key);
     post({ kind: 'settings', values });
   }
 
@@ -229,8 +226,8 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     async setSetting(p, m) {
       const v = clampSetting(m.key, m.value);
       if (v === undefined) return; // unknown key / invalid value
-      await call('settings.set', { key: m.key, value: v });
-      await postSettings();
+      await settings.set(m.key, v); // settings.js applies it live; Orca's echo of it is ignored
+      postSettings();
     },
     // showOpenDialog has no worker twin: on Orca the frame's 📎 uploads `attach.chunk`s instead (S13),
     // so this message only arrives from an older page; the form is its fallback.
@@ -281,7 +278,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     orca.panels.handle('attach.chunk', guard(attachChunk, 'attach.chunk', log));
   }
 
-  return { route, register, handlers, commands, attachChunk };
+  return { route, register, handlers, commands, attachChunk, sendConfig };
 }
 
 module.exports = { createRouter, installSkills };
