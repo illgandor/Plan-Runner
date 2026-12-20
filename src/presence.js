@@ -47,10 +47,11 @@ function displayName(name, cwd, exec) {
 // runs on the extension host's only thread — the cadence loop resolves it once and hands it back
 // here so a tick costs zero git calls instead of four. A settings edit disposes the loop, so the
 // cached value can never outlive the config it was built from.
-function ready({ settings, cwd = process.cwd(), exec = execFileSync, ctx } = {}) {
+// No cwd → null (P30-S01): never fall back to the process's own folder, which on Orca is the install folder.
+function ready({ settings, cwd, exec = execFileSync, ctx } = {}) {
   if (ctx) return ctx;
   const cfg = presenceConfig(settings);
-  if (!cfg) return null;
+  if (!cfg || !cwd) return null;
   const project = projectId(cwd, { exec });
   if (!project) return null;
   return { cfg, project, user: displayName(cfg.name, cwd, exec) };

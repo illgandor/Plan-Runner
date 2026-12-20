@@ -149,6 +149,23 @@ test('lanes: one refresh in flight at a time; unlaned posts nothing', async () =
   assert.strictEqual(posted.length, 1, 'a failed read neither posts nor rejects');
 });
 
+// P30-S01: the in-flight dedupe is per `dir` — in one process serving several projects, project B's
+// refresh during A's must run its own read, never be handed A's promise.
+test('lanes: the in-flight guard is per project dir', async () => {
+  const posted = [];
+  const releases = {};
+  const refresh = laneRefresher((m) => posted.push(m), (dir) => new Promise((r) => { releases[dir] = r; }));
+  const a = refresh('dirA', 'T');
+  const b = refresh('dirB', 'T');
+  assert.notStrictEqual(b, a, 'B gets its own read');
+  assert.strictEqual(refresh('dirA', 'T'), a, 'A still joins its own');
+  releases.dirB({ lanes: [{ lane: 'Reno', state: 'no-branch', doneThere: [] }], combined: null });
+  releases.dirA({ lanes: [{ lane: 'Sam', state: 'no-branch', doneThere: [] }], combined: null });
+  await Promise.all([a, b]);
+  assert.deepStrictEqual(posted.map((m) => m.lines[0].text), ['Reno · no branch found', 'Sam · no branch found']);
+  assert.notStrictEqual(refresh('dirA', 'T'), a, 'finished reads free their own guard');
+});
+
 // P28-S10 (§Lane count): the refresher hands back the combined count; the status text uses it.
 test('lanes: the refresher hands back the combined count', async () => {
   const lanes = [{ lane: 'Reno', state: 'no-branch', doneThere: [] }];

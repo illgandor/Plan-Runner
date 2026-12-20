@@ -153,6 +153,19 @@ test('configured but no git remote also stays dark', async () => {
   assert.strictEqual(await peers(cfg), null);
 });
 
+// P30-S01: no cwd means no identity — never the process's own folder (Orca's worker runs in its
+// install folder, which would report the wrong project). exec is the full-identity stub, so only
+// the missing cwd can make this stay dark.
+test('configured with a remote but no cwd stays dark', async () => {
+  const boom = () => { throw new Error('fetch must not be called without a cwd'); };
+  const asked = [];
+  const spy = (cmd, args, o) => { asked.push(o.cwd); return exec(cmd, args); };
+  const cfg = { settings: { url: 'http://pi:8787', token: 'abc' }, exec: spy, fetch: boom };
+  assert.strictEqual(await heartbeat({ state: 'idle' }, cfg), null);
+  assert.strictEqual(await peers(cfg), null);
+  assert.deepStrictEqual(asked, [], 'git is never run without a cwd');
+});
+
 test('a 200 with garbage instead of {peers:[...]} is null, not a throw', async () => {
   const { server, url } = await serve((_rq, rs) =>
     rs.writeHead(200, { 'content-type': 'application/json' }).end('not json at all'));

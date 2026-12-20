@@ -22,8 +22,8 @@ const fakeGit = (userName) => (_cmd, args) => (args[0] === 'remote' ? REMOTE : u
 
 // Two identities, two "machines", one project. Reno names himself in settings; Tyler leaves the
 // setting empty and falls back to git config (D-042) — so both identity paths run end-to-end.
-const reno = (url) => ({ settings: { url, token: TOKEN, name: 'Reno' }, exec: fakeGit('ignored') });
-const tyler = (url) => ({ settings: { url, token: TOKEN, name: '' }, exec: fakeGit('Tyler') });
+const reno = (url) => ({ settings: { url, token: TOKEN, name: 'Reno' }, cwd: '.', exec: fakeGit('ignored') });
+const tyler = (url) => ({ settings: { url, token: TOKEN, name: '' }, cwd: '.', exec: fakeGit('Tyler') });
 
 async function listen(port = 0, now = Date.now) {
   // P11-S02: history persists, so point it at a throwaway file — never the repo's real state.

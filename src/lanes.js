@@ -126,17 +126,22 @@ function laneView({ lanes, combined }, now = Date.now()) {
 // rejects, and nothing awaits it on the run path, so a slow git can't delay a step.
 // P28-S10 (§Lane count): resolves to the combined text it posted (null when unlaned or no count),
 // or undefined when the read failed — the caller then keeps whatever it had.
+// Keyed by `dir` (P30-S01): one process can serve several projects (Orca), and project B's refresh
+// must never be handed project A's in-flight promise.
 function laneRefresher(post, read = readLanes) {
-  let live = null;
-  return (dir, ownLane) => live || (live = (async () => {
-    try {
-      const r = await read(dir, ownLane);
-      if (!r.lanes.length) return null;
-      const v = laneView(r);
-      post({ kind: 'lanes', ...v });
-      return v.combined;
-    } catch { /* readLanes never throws; this keeps a panel refresh from ever rejecting */ } finally { live = null; }
-  })());
+  const live = new Map(); // dir -> in-flight promise
+  return (dir, ownLane) => {
+    if (!live.has(dir)) live.set(dir, (async () => {
+      try {
+        const r = await read(dir, ownLane);
+        if (!r.lanes.length) return null;
+        const v = laneView(r);
+        post({ kind: 'lanes', ...v });
+        return v.combined;
+      } catch { /* readLanes never throws; this keeps a panel refresh from ever rejecting */ }
+    })().finally(() => live.delete(dir))); // .finally is always async, so it can't run before the set
+    return live.get(dir);
+  };
 }
 
 // P28-S10 (§Lane count): the status bar / splash plan suffix. The lane view's combined text wins when

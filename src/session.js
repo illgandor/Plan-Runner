@@ -7,10 +7,11 @@ const { ALLOWED_TOOLS } = require('./constants');
 const { findClaude } = require('./claude-path');
 
 // Shown once when no claude binary resolves (env/PATH/bundle all absent) — never start a
-// session we can't run (D-019). Flag makes it one-time so a missing install doesn't spam every step.
+// session we can't run (D-019). One-time PER PROJECT id (P30-S01): a missing install doesn't spam
+// every step, and a second project in the same process (Orca's one worker) still hears it once.
 const CLAUDE_MISSING_NOTICE = 'Claude Code was not found. Install it and ensure `claude` is on your ' +
   'PATH (or set PLANRUNNER_CLAUDE), then start the step again.';
-let claudeMissingNotified = false;
+const claudeMissingNotified = new Set();
 
 // The SDK is ESM-only — load via dynamic import(); require() throws ERR_REQUIRE_ESM.
 // Lazy so a fake can be injected (setQuery) for tests and a load error surfaces as a
@@ -176,7 +177,7 @@ function cancelDialogsFor(id) {
   for (const [rid, p] of pendingDialogs) {
     if (p.id === id) {
       pendingDialogs.delete(rid); p.resolve({ cancelled: true });
-      defaultSend('session:request-cancelled', { requestId: rid }); // deactivate its panel card (PLAN-09)
+      defaultSend('session:request-cancelled', { requestId: rid, id }); // deactivate its panel card (PLAN-09)
     }
   }
 }
@@ -212,15 +213,17 @@ function makeCanUseTool(id) {
     // remember/allow-always path below — a question is always shown, never auto-allowed. (A-P09-02)
     if (toolName === 'AskUserQuestion') {
       const requestId = 'dlg-' + (++dialogSeq);
-      pendingDialogs.set(requestId, { id, resolve: (reply) => {
+      const payload = { requestId, id, questions: (input && input.questions) || [] };
+      pendingDialogs.set(requestId, { id, payload, resolve: (reply) => {
         const answers = reply && reply.answers && !reply.cancelled ? reply.answers : null;
         resolve({ behavior: 'allow', updatedInput: answers ? { ...input, answers } : input });
       } });
-      return defaultSend('session:dialog-request', { requestId, id, questions: (input && input.questions) || [] });
+      return defaultSend('session:dialog-request', payload);
     }
     if (isRemembered(id, toolName, input)) return resolve({ behavior: 'allow', updatedInput: input });
     const requestId = 'perm-' + (++permSeq);
-    pendingPerms.set(requestId, { id, resolve: (reply) => {
+    const payload = { requestId, id, toolName, input };
+    pendingPerms.set(requestId, { id, payload, resolve: (reply) => {
       const decision = reply && reply.decision;
       if (decision === 'allow-always') { // record the key, then allow like a normal allow
         let s = REMEMBER.get(id); if (!s) { s = new Set(); REMEMBER.set(id, s); }
@@ -229,7 +232,7 @@ function makeCanUseTool(id) {
       if (decision === 'allow' || decision === 'allow-always') resolve({ behavior: 'allow', updatedInput: input });
       else resolve({ behavior: 'deny', message: (reply && reply.message) || 'Denied by the user.' });
     } });
-    defaultSend('session:permission-request', { requestId, id, toolName, input });
+    defaultSend('session:permission-request', payload);
   });
 }
 function resolvePermission(reply) {
@@ -240,9 +243,17 @@ function denyPendingFor(id) {
   for (const [rid, p] of pendingPerms) {
     if (p.id === id) {
       pendingPerms.delete(rid); p.resolve({ decision: 'deny', message: 'Session stopped.' });
-      defaultSend('session:request-cancelled', { requestId: rid }); // deactivate its panel card (PLAN-09)
+      defaultSend('session:request-cancelled', { requestId: rid, id }); // deactivate its panel card (PLAN-09)
     }
   }
+}
+
+// P30-S01: one project's open cards, in the exact sink events that drew them, so a panel that
+// (re)opens can redraw what is still waiting on an answer. Dialogs first, then permissions,
+// each in request order (Map insertion order).
+function pending(id) {
+  const open = (m, channel) => [...m.values()].filter((p) => p.id === id).map((p) => ({ channel, payload: p.payload }));
+  return [...open(pendingDialogs, 'session:dialog-request'), ...open(pendingPerms, 'session:permission-request')];
 }
 
 const sessions = new Map(); // id -> { q, input, aborted }
@@ -317,7 +328,7 @@ function start({ id, cwd, prompt, options }, hooks = {}) {
   // Never start an unrunnable session: no claude on PATH AND no bundle → notice, don't spawn (D-019).
   const claudePath = findClaude();
   if (!claudePath) {
-    if (!claudeMissingNotified) { claudeMissingNotified = true;
+    if (!claudeMissingNotified.has(id)) { claudeMissingNotified.add(id);
       send('session:message', { id, msg: { type: 'error', message: CLAUDE_MISSING_NOTICE } }); }
     hooks.onDone && hooks.onDone();
     return null;
@@ -388,4 +399,4 @@ function stop(id) {
 
 module.exports = { start, send, chat, stop, interrupt, currentSessionId, mcpStatus, mapMessage,
   setQuery, getQuery, sdkOptions, modeToPermission, resolvePermission, resolveDialog, setSink, defaultSend, sessions,
-  resolvedModel, supportedModels, fetchModels };
+  resolvedModel, supportedModels, fetchModels, pending };
