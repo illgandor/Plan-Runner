@@ -8,7 +8,10 @@ import visibilityLib from './lib/visibility.js';
 import settingsLib from './lib/settings.js';
 import stateLib from './lib/state.js';
 import importLib from './lib/import-vscode.js';
+import statusLib from './lib/status.js';
+import notifyLib from './lib/notify.js';
 import session from '../src/session.js';
+import codex from '../src/codex.js';
 import usageLib from '../src/usage.js';
 
 const { guard } = guardLib;
@@ -19,17 +22,23 @@ const { createVisibility } = visibilityLib;
 const { createSettings } = settingsLib;
 const { createState } = stateLib;
 const { importVscode, importLine } = importLib;
+const { createStatus } = statusLib;
+const { createNotify } = notifyLib;
 const { usageFor } = usageLib;
 const USAGE_KEYS = ['pauseThresholdPct', 'pauseWeekThresholdPct', 'pauseFableThresholdPct', 'usagePollSeconds'];
 // Stamped by scripts/build-orca.js from package.json (esbuild `define`).
 const VERSION = __PLAN_RUNNER_VERSION__;
 const runtime = () => (process.versions.bun ? 'bun' : 'node');
 
+let shell = null; // this worker life's projects, for deactivate
+
 export default function activate(orca) {
   // A status bar update lasts only until Orca restarts (22 H5), so set it on every activate.
   // The item itself is what keeps this worker resident (22 W2) — never remove it.
-  guard(() => orca.host.call('statusBar.update', { id: 'status', text: 'Plan Runner' }),
-    'statusBar.update')();
+  const bar = createStatus({ update: guard((item) => orca.host.call('statusBar.update', item), 'statusBar.update') });
+  bar.show(null, 0);
+  // Every project is heard (S17): `notifications.show` is fire-and-forget, a failure only logged.
+  const notify = createNotify({ show: guard((n) => orca.host.call('notifications.show', n), 'notifications.show') });
   orca.panels.handle('diag.ping', guard(async () => ({ ok: true, version: VERSION, runtime: runtime() }),
     'diag.ping'));
   // The ONLY worker → panel path (§5): every item goes batcher.push(item), never a direct post.
@@ -42,8 +51,9 @@ export default function activate(orca) {
   // S15: settings are cached (settings.js), per-project picks live in storage (state.js).
   const settings = createSettings({ orca });
   // One record per project path; the one engine sink routes by payload.id to the focused project.
-  const projects = createProjects({ orca, post: (item) => batcher.push(item), settings,
-    state: createState({ storage: orca.storage }) });
+  const projects = createProjects({ orca, post: (item) => batcher.push(item), settings, notify,
+    state: createState({ storage: orca.storage }), onStatus: (rec, others) => bar.show(rec, others) });
+  shell = projects;
   session.setSink(guard(projects.sink, 'session.sink'));
   // extension.js usageConfig(): both engines' meters read the same three limits and poll cadence.
   const applyUsage = () => {
@@ -108,5 +118,10 @@ export default function activate(orca) {
   }, 'diag.replay'));
 }
 
-// S17 fills this: stop every live session before the 2 s grace runs out (22 W7).
-export async function deactivate() {}
+// Orca gives this 2 s, then SIGKILLs the worker (22 W7) — and a killed worker orphans the Bash
+// tool's tree (research 25 Q3). So: silence the runners (their `running` markers must survive for
+// the next activate, D-141), then tree-kill every session of both engines at once.
+export async function deactivate() {
+  shell?.freeze();
+  await Promise.allSettled([session.stopAll({ kill: true }), codex.stopAll({ kill: true })]);
+}

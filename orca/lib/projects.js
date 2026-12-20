@@ -30,8 +30,10 @@ function createProjects({
   pendingFor = (p) => require('../../src/session').pending(p), // cards open before the record existed
   settings = { get: (k) => DEFAULTS[k], token: () => '' },     // settings.js (S15); defaults keep presence dark (D-039)
   state = null,                                                // state.js (S15); null = memory only
-  makePresence = (rec, onPeers) => require('../../src/presence').startPresence({ cwd: rec.path, onPeers,
+  makePresence = (rec, onPeers, onHandoff) => require('../../src/presence').startPresence({ cwd: rec.path, onPeers, onHandoff,
     settings: { url: settings.get('presenceUrl'), token: settings.token(), name: settings.get('presenceName') } }),
+  notify = null,                  // notify.js (S17): every project's OS notifications
+  onStatus = () => {},            // (focusedRecord|null, othersRunning) → status.js (S17)
   log = console.error,
 }) {
   const records = new Map();    // path → record
@@ -45,7 +47,7 @@ function createProjects({
     let rec = records.get(p);
     if (!rec) {
       rec = {
-        path: p, name: path.basename(p), runner: null, presence: null, step: null,
+        path: p, name: path.basename(p), runner: null, presence: null, step: null, status: null,
         replay: createReplay({ seed: pendingFor(p) }),
         state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // hydrate() persists it
         workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
@@ -63,6 +65,24 @@ function createProjects({
     rec.hydrated = true;
     rec.state = await state.load(p);
     if (rec.state.enabled && !rec.presence) setEnabled(p, true);
+    // D-141: `running` outlived its worker and no update:resume note planned the stop (S21 writes
+    // one) → the step died mid-turn. Say so and stop at needs-you; never retry on our own.
+    const step = rec.state.running;
+    if (!step) return;
+    const note = await orca.storage.get('update:resume');
+    if (note && (note.resume || []).some((r) => r.path === p)) return;
+    rec.state.running = false;
+    rec.status = { state: 'needs-you', step, detail: `${step}: the worker restarted mid-step — press Start to run it again` };
+    postFor(p, { kind: 'status', ...rec.status });
+    notify?.say(rec, 'needs-you:' + step, `Plan Runner: ${rec.status.detail}`);
+    changed();
+  }
+
+  // The status bar follows the focused project; `+N` counts the others with a run going.
+  function changed() {
+    let others = 0;
+    for (const rec of records.values()) if (rec.path !== focused && rec.step) others++;
+    onStatus(focused ? record(focused) : null, others);
   }
 
   // Worker → panel for ONE project: every item lands in that project's replay buffer, and only the
@@ -157,6 +177,14 @@ function createProjects({
     rec.runner.on('status', guard((s) => { if (s && s.step) rec.step = s.step; syncPresence(rec); }, 'presence.status', log));
     rec.runner.on('done', guard(() => { rec.step = null; syncPresence(rec); }, 'presence.done', log));
     rec.runner.on('paused', guard(() => syncPresence(rec), 'presence.paused', log));
+    // S17: `ws:<path>:running` brackets a step, so the next activate can tell it died mid-turn.
+    const on = (ev, fn) => rec.runner.on(ev, guard(fn, `status.${ev}`, log));
+    on('step-started', (s) => { rec.state.running = s.step; });
+    on('step-done', () => { rec.state.running = false; });
+    on('status', (s) => { rec.status = s; changed(); });
+    on('paused', (d) => { rec.status = { state: 'paused', step: rec.step, detail: d.reason }; changed(); });
+    on('done', (d) => { rec.state.running = false; rec.status = { state: d.state, detail: d.detail }; changed(); });
+    if (notify) notify.wire(rec, rec.runner, on);
     return rec.runner;
   }
 
@@ -165,7 +193,8 @@ function createProjects({
     const rec = record(p);
     rec.state.enabled = !!v;
     if (v && !rec.presence) {
-      rec.presence = makePresence(rec, (peers) => postFor(p, { kind: 'presence', peers }));
+      rec.presence = makePresence(rec, (peers) => postFor(p, { kind: 'presence', peers }),
+        (step) => notify?.handoff(rec, step));
       rec.presence.setUsage(usage(rec.state.engine).snapshot());
       syncPresence(rec);
     } else if (!v) {
@@ -173,6 +202,13 @@ function createProjects({
       rec.runner?.abort();
     }
     postFor(p, { kind: 'enabled', value: rec.state.enabled });
+    changed();
+  }
+
+  // deactivate (S17): the sessions are about to be killed. Silence every runner first, so their
+  // dying turns neither clear a `running` marker (the next activate needs it) nor notify.
+  function freeze() {
+    for (const rec of records.values()) rec.runner?.removeAllListeners();
   }
 
   // A setting changed (settings.js onChange) — what extension.js onDidChangeConfiguration re-applies
@@ -225,6 +261,7 @@ function createProjects({
     if (p) await hydrate(p);
     focused = p;
     if (p) record(p);
+    changed();
     post({ kind: '__reload' }); // host-shim reloads; the fresh page's `ready` gets the new project
   }
 
@@ -241,7 +278,7 @@ function createProjects({
 
   return {
     attach, refresh, onChanged, sink, record, hydrate, runnerFor, setEnabled, setVisible, applySetting, opening,
-    postFor, replay, answered,
+    postFor, replay, answered, changed, freeze,
     project, usage, records, workspaces, focused: () => focused, visible: () => visible,
   };
 }
