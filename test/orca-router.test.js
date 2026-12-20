@@ -18,7 +18,7 @@ function extensionCases() {
 }
 
 async function rig({ enabled = false } = {}) {
-  const calls = [], posts = [], registered = {}, chats = [], started = [];
+  const calls = [], posts = [], registered = {}, requests = {}, chats = [], started = [];
   const orca = {
     host: { call: async (m, params) => {
       calls.push([m, params]);
@@ -28,6 +28,7 @@ async function rig({ enabled = false } = {}) {
     } },
     events: { on: (ev, fn) => { handlers[ev] = fn; return { dispose() {} }; } },
     commands: { register: (id, fn) => { registered[id] = fn; return { dispose() {} }; } },
+    panels: { handle: (name, fn) => { requests[name] = fn; } },
   };
   const handlers = {};
   const meter = Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({ session: 5 }) });
@@ -52,7 +53,7 @@ async function rig({ enabled = false } = {}) {
   await handlers['workspace.changed']({ context: { workspaceId: 'w-a' } });
   if (enabled) projects.setEnabled(A, true);
   posts.length = 0; calls.length = 0;
-  return { projects, router, calls, posts, registered, chats, started };
+  return { projects, router, calls, posts, registered, requests, chats, started };
 }
 
 test('every onMessage case in extension.js has a router entry (21), and nothing extra', async () => {

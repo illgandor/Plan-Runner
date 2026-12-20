@@ -7,6 +7,7 @@
 // The test (test/orca-router.test.js) fails if extension.js gains a case this table lacks.
 const path = require('path');
 const { guard } = require('./guard');
+const { writeChunk } = require('./attach');
 
 const ENGINES = ['claude', 'codex'];
 
@@ -231,7 +232,8 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       await call('settings.set', { key: m.key, value: v });
       await postSettings();
     },
-    // showOpenDialog has no worker twin: the frame picks the bytes (S13); the worker asks for it.
+    // showOpenDialog has no worker twin: on Orca the frame's 📎 uploads `attach.chunk`s instead (S13),
+    // so this message only arrives from an older page; the form is its fallback.
     attach: () => post({ kind: 'form', form: 'attach' }),
     mcpList(p) {
       const eng = p ? projects.record(p).state.engine : 'claude';
@@ -267,11 +269,19 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     },
   };
 
-  function register() {
-    for (const [id, fn] of Object.entries(commands)) orca.commands.register(id, guard(fn, id, log));
+  // 📎's bytes from the frame (S13): one `attach.chunk` request per ≤ 48 KiB, into the FOCUSED project.
+  async function attachChunk(m) {
+    const p = projects.focused();
+    if (!p) throw new Error('Open a project folder first.');
+    return writeChunk(p, m);
   }
 
-  return { route, register, handlers, commands };
+  function register() {
+    for (const [id, fn] of Object.entries(commands)) orca.commands.register(id, guard(fn, id, log));
+    orca.panels.handle('attach.chunk', guard(attachChunk, 'attach.chunk', log));
+  }
+
+  return { route, register, handlers, commands, attachChunk };
 }
 
 module.exports = { createRouter, installSkills };

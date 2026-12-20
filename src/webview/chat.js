@@ -147,8 +147,9 @@
       const btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'code-copy'; btn.textContent = 'Copy';
       btn.addEventListener('click', () => {
-        const code = pre.querySelector('code');
-        navigator.clipboard.writeText(code ? code.textContent : pre.textContent).then(() => {
+        const code = pre.querySelector('code'), text = code ? code.textContent : pre.textContent;
+        // Orca's frame refuses navigator.clipboard; its shim copies via execCommand (P30-S13).
+        (window.__ORCA__ ? window.__ORCA__.copy(text) : navigator.clipboard.writeText(text)).then(() => {
           btn.textContent = '✓'; setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
         }, () => {});
       });
@@ -1079,7 +1080,8 @@
   $('pause').onclick = () => vscode.postMessage({ type: paused ? 'resume' : 'pause' }); // manual hold (P07-S02)
   $('stop').onclick = () => vscode.postMessage({ type: 'interrupt' });
 
-  $('attach').onclick = () => vscode.postMessage({ type: 'attach' });
+  // Orca has no host file dialog: its shim picks + uploads the bytes, then posts `attached` (P30-S13).
+  $('attach').onclick = () => (window.__ORCA__ ? window.__ORCA__.attach() : vscode.postMessage({ type: 'attach' }));
   $('mcp').onclick = () => {
     if (!$('mcpmenu').hidden) return closeMcp();        // toggle closed
     closeSettings(); closeHelp();
