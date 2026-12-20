@@ -18,6 +18,7 @@ const { startPresence, runState, claimStep } = require('./presence');
 const { laneRefresher, planText, LANE_REFRESH_MS } = require('./lanes');
 const { answerAsk } = require('./agent-ask');
 const { logRejection } = require('./rejections');
+const { SETTING_SPEC, clampSetting } = require('./settings-spec'); // the ten ⚙ keys + their clamp
 
 // Capability lists live in engine.js (single source of truth). caps() gives the SELECTED
 // engine's models/efforts/permissionModes so the dropdowns and validation re-skin per engine.
@@ -249,20 +250,6 @@ function usageConfig() {
     fableThreshold: c.get('pauseFableThresholdPct', 90),              // weekly per-model %, model-scoped
     pollSec: c.get('usagePollSeconds', 60), finalizeSec: c.get('finalizeQuietSeconds', 120) };
 }
-// §In-extension UI — the ten planRunner.* keys the ⚙ popover reads/writes, with the
-// package.json contribution bounds (host clamps writes to these). stopAtTime = "HH:MM"|"".
-const SETTING_SPEC = {
-  pauseThresholdPct: { min: 10, max: 100, def: 90 },
-  pauseWeekThresholdPct: { min: 10, max: 100, def: 90 },
-  pauseFableThresholdPct: { min: 10, max: 100, def: 90 },
-  usagePollSeconds: { min: 10, max: 3600, def: 60 },
-  finalizeQuietSeconds: { min: 0, max: 600, def: 120 },
-  maxTurns: { min: 0, max: 1000, def: 0 },
-  maxStepsPerRun: { min: 0, max: 1000, def: 0 },
-  stopAtTime: { time: true, def: '' },
-  stallNotifySeconds: { min: 0, max: 3600, def: 0 },
-  autoSkipQuestionSeconds: { min: 0, max: 3600, def: 0 },
-};
 function postSettings() {
   const c = vscode.workspace.getConfiguration('planRunner');
   const values = {};
@@ -517,19 +504,10 @@ async function onMessage(m) {
       postSettings();
       break;
     case 'setSetting': {
-      // Write one planRunner.* key to global config. Validate/clamp
+      // Write one planRunner.* key to global config. Validate/clamp (src/settings-spec.js)
       // to the package.json contribution bounds, then echo the persisted values back to the popover.
-      const spec = SETTING_SPEC[m.key];
-      if (!spec) break;                       // ignore unknown keys
-      let v;
-      if (spec.time) {
-        v = String(m.value || '');
-        if (v && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(v)) break;   // invalid HH:MM — ignore
-      } else {
-        v = Math.round(Number(m.value));
-        if (!Number.isFinite(v)) break;
-        v = Math.max(spec.min, Math.min(spec.max, v));
-      }
+      const v = clampSetting(m.key, m.value);
+      if (v === undefined) break;             // unknown key / invalid value — ignore
       await vscode.workspace.getConfiguration('planRunner').update(m.key, v, vscode.ConfigurationTarget.Global);
       postSettings();                         // reflect the clamped/persisted value in the open popover
       break;
