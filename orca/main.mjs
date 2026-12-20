@@ -4,12 +4,14 @@ import guardLib from './lib/guard.js';
 import batcherLib from './lib/batcher.js';
 import projectsLib from './lib/projects.js';
 import routerLib from './lib/router.js';
+import visibilityLib from './lib/visibility.js';
 import session from '../src/session.js';
 
 const { guard } = guardLib;
 const { createBatcher } = batcherLib;
 const { createProjects } = projectsLib;
 const { createRouter } = routerLib;
+const { createVisibility } = visibilityLib;
 // Stamped by scripts/build-orca.js from package.json (esbuild `define`).
 const VERSION = __PLAN_RUNNER_VERSION__;
 const runtime = () => (process.versions.bun ? 'bun' : 'node');
@@ -32,8 +34,15 @@ export default function activate(orca) {
   const projects = createProjects({ orca, post: (item) => batcher.push(item) });
   session.setSink(guard(projects.sink, 'session.sink'));
   guard(projects.attach, 'projects.attach')();
+  // D-043 on Orca (S14): the shown page pings `panel.ping` every 20 s; 45 s of silence = hidden.
+  const visibility = createVisibility({
+    onChange: guard(projects.setVisible, 'visibility.change'),
+    setTimer: (fn, ms) => setTimeout(guard(fn, 'visibility.hide'), ms),
+  });
+  orca.panels.handle('panel.ping', guard(async () => { visibility.ping(); return { ok: true }; }, 'panel.ping'));
   orca.panels.handle('diag.projects', guard(async () => ({
     ok: true, focused: projects.focused(), workspaces: projects.workspaces.size, records: projects.records.size,
+    visible: visibility.visible(),
   }), 'diag.projects'));
   // Panel → worker: every webview message arrives as one `msg` request (§5), routed for the
   // focused project; the 5 manifest commands act on the focused project too. What the router posts

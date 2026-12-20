@@ -37,7 +37,7 @@ async function rig({ enabled = false } = {}) {
     isMasterPlan: (p) => p === A, readPointer: () => 'P01-S01 — x', usageFor: () => meter,
     makeRunner: (project) => Object.assign(new EventEmitter(), { project, running: false,
       start() { started.push(project.path); } }),
-    makePresence: () => ({ setUsage() {}, stop() {} }), log: () => {},
+    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }), log: () => {},
   });
   const provider = { chat: (a) => chats.push(a), interrupt() {}, stop() {} };
   const router = createRouter({

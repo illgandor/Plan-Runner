@@ -30,7 +30,7 @@ function rig() {
       runners.push(r); return r;
     },
     makePresence: (rec) => {
-      const pr = { path: rec.path, usage: null, stopped: false, setUsage(s) { this.usage = s; }, stop() { this.stopped = true; } };
+      const pr = { path: rec.path, usage: null, stopped: false, setUsage(s) { this.usage = s; }, update() {}, stop() { this.stopped = true; } };
       presences.push(pr); return pr;
     },
     log: () => {},

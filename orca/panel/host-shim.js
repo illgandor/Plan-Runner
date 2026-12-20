@@ -75,6 +75,21 @@
     orca.shell.openExternal(a.href).catch((err) => say(`could not open ${a.href} — ${err.message}`));
   });
 
+  // Visibility heartbeat (S14, D-043): the panel is `whenHidden: keep`, so a hidden page lives on and
+  // its timers still run — it pings only while its frame has a size. document.hidden is NOT read:
+  // VS Code's view.visible stays true with the window minimized, and an unattended run keeps beating.
+  // Every 20 s, plus at once on regaining a size, so presence wakes without waiting a whole interval.
+  const shown = () => window.innerWidth > 0 && window.innerHeight > 0;
+  let wasShown = false;
+  function beat(always) {
+    const s = shown();
+    if (s && (always || !wasShown)) orca.plugin.request('panel.ping', {}).catch(() => {}); // a missed ping is just silence
+    wasShown = s;
+  }
+  setInterval(() => beat(true), 20000);
+  window.addEventListener('resize', () => beat(false));
+  beat(true);
+
   // Worker posts arrive on orca.plugin.on, not orca.on (the P29-S10 spike's path; A-P30-06).
   orca.plugin.on('batch', (items) => {
     for (const item of items || []) {

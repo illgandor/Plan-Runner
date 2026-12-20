@@ -6,6 +6,7 @@
 const path = require('path');
 const { guard } = require('./guard');
 const { createReplay } = require('./replay');
+const { runState, claimStep } = require('../../src/presence');
 
 // Runner events the panel renders, as VS Code's ensureRunner() posts them.
 const RUNNER_EVENTS = {
@@ -27,7 +28,7 @@ function createProjects({
   makeRunner = (project, usageGate) => new (require('../../src/runner').Runner)(project, { usageGate }),
   // S15 hands this the real presence settings; until then an empty url keeps every loop dark (D-039).
   pendingFor = (p) => require('../../src/session').pending(p), // cards open before the record existed
-  makePresence = (rec) => require('../../src/presence').startPresence({ settings: { url: '', token: '', name: '' }, cwd: rec.path }),
+  makePresence = (rec, onPeers) => require('../../src/presence').startPresence({ settings: { url: '', token: '', name: '' }, cwd: rec.path, onPeers }),
   log = console.error,
 }) {
   const records = new Map();    // path → record
@@ -35,12 +36,13 @@ function createProjects({
   const requests = new Map();   // open card requestId → path (fallback for a cancel with no id)
   const listening = new Set();  // engines whose UsageService already fans out to us
   let focused = null;
+  let visible = false;          // the panel heartbeat (S14, visibility.js) — one panel, so one flag for every loop
 
   function record(p) {
     let rec = records.get(p);
     if (!rec) {
       rec = {
-        path: p, name: path.basename(p), runner: null, presence: null,
+        path: p, name: path.basename(p), runner: null, presence: null, step: null,
         replay: createReplay({ seed: pendingFor(p) }),
         state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // S15 persists it
         workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
@@ -110,6 +112,20 @@ function createProjects({
       mode: s.mode, lane: '', maxTurns: 0, maxStepsPerRun: 0, stopAtTime: '' };
   }
 
+  // extension.js syncPresence() per project: `step` is runningStep (set by any status carrying one,
+  // cleared by done); the runner's live flags say what that step is doing. Fire-and-forget (D-038).
+  function syncPresence(rec) {
+    if (!rec.presence) return;
+    const r = rec.runner;
+    rec.presence.update({ visible, step: rec.step, lane: project(rec).lane || null, claim: claimStep(r?._claim),
+      state: runState({ step: rec.step, paused: r?.paused, needsYou: r?.needsYou }) });
+  }
+  // The panel showed or hid: every enabled loop switches cadence, as onDidChangeVisibility does.
+  function setVisible(v) {
+    visible = !!v;
+    for (const rec of records.values()) syncPresence(rec);
+  }
+
   // Lazy, one per path, never two — and never for a folder that is not a master-plan project.
   function runnerFor(p) {
     const rec = record(p);
@@ -118,6 +134,10 @@ function createProjects({
     rec.runner = makeRunner(project(rec), usage(rec.state.engine));
     for (const [ev, toItem] of Object.entries(RUNNER_EVENTS))
       rec.runner.on(ev, guard((d) => postFor(p, toItem(d || {})), `runner.${ev}`, log));
+    // Presence rides runner EVENTS (P10-S05): status/done/paused are the transitions, as on VS Code.
+    rec.runner.on('status', guard((s) => { if (s && s.step) rec.step = s.step; syncPresence(rec); }, 'presence.status', log));
+    rec.runner.on('done', guard(() => { rec.step = null; syncPresence(rec); }, 'presence.done', log));
+    rec.runner.on('paused', guard(() => syncPresence(rec), 'presence.paused', log));
     return rec.runner;
   }
 
@@ -126,8 +146,9 @@ function createProjects({
     const rec = record(p);
     rec.state.enabled = !!v;
     if (v && !rec.presence) {
-      rec.presence = makePresence(rec);
+      rec.presence = makePresence(rec, (peers) => postFor(p, { kind: 'presence', peers }));
       rec.presence.setUsage(usage(rec.state.engine).snapshot());
+      syncPresence(rec);
     } else if (!v) {
       rec.presence?.stop(); rec.presence = null;
       rec.runner?.abort();
@@ -184,8 +205,8 @@ function createProjects({
   }
 
   return {
-    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor, replay, answered, project, usage,
-    records, workspaces, focused: () => focused,
+    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, setVisible, opening, postFor, replay, answered,
+    project, usage, records, workspaces, focused: () => focused, visible: () => visible,
   };
 }
 
