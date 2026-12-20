@@ -1,0 +1,134 @@
+// P30-S10: orca/lib/router.js — every panel message and every command has an Orca handler.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { createProjects } = require('../orca/lib/projects.js');
+const { createRouter } = require('../orca/lib/router.js');
+
+const ROOT = path.join(__dirname, '..');
+const A = 'C:\\work\\alpha', PLAIN = 'C:\\work\\notes';
+
+// Every `case '…'` inside extension.js onMessage — the behaviour Orca must match.
+function extensionCases() {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'extension.js'), 'utf8');
+  const body = src.slice(src.indexOf('async function onMessage'), src.indexOf('// ---- Webview view provider'));
+  return [...body.matchAll(/case '([^']+)'/g)].map((x) => x[1]);
+}
+
+async function rig({ enabled = false } = {}) {
+  const calls = [], posts = [], registered = {}, chats = [], started = [];
+  const orca = {
+    host: { call: async (m, params) => {
+      calls.push([m, params]);
+      if (m === 'workspace.list') return { workspaces: [{ id: 'w-a', path: A }, { id: 'w-n', path: PLAIN }] };
+      if (m === 'settings.get') return { settings: { finalizeQuietSeconds: 30 } };
+      return { ok: true };
+    } },
+    events: { on: (ev, fn) => { handlers[ev] = fn; return { dispose() {} }; } },
+    commands: { register: (id, fn) => { registered[id] = fn; return { dispose() {} }; } },
+  };
+  const handlers = {};
+  const meter = Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({ session: 5 }) });
+  const projects = createProjects({
+    orca, post: (item) => posts.push(item),
+    isMasterPlan: (p) => p === A, readPointer: () => 'P01-S01 — x', usageFor: () => meter,
+    makeRunner: (project) => Object.assign(new EventEmitter(), { project, running: false,
+      start() { started.push(project.path); } }),
+    makePresence: () => ({ setUsage() {}, stop() {} }), log: () => {},
+  });
+  const provider = { chat: (a) => chats.push(a), interrupt() {}, stop() {} };
+  const router = createRouter({
+    orca, projects, post: (item) => posts.push(item), version: '9.9.9', log: () => {},
+    isMasterPlan: (p) => p === A, readPointer: () => 'P01-S01 — x',
+    engine: { ...require('../src/engine.js'), provider: () => provider },
+    session: { resolvePermission() {}, resolveDialog() {}, mcpStatus: () => ({}) },
+    skills: { install: () => [{ name: 'next-step', action: 'updated' }] },
+    findCodex: () => null, answerAsk: async () => {}, laneRefresher: () => async () => null,
+  });
+  router.register();
+  await projects.attach();
+  await handlers['workspace.changed']({ context: { workspaceId: 'w-a' } });
+  if (enabled) projects.setEnabled(A, true);
+  posts.length = 0; calls.length = 0;
+  return { projects, router, calls, posts, registered, chats, started };
+}
+
+test('every onMessage case in extension.js has a router entry (21), and nothing extra', async () => {
+  const cases = extensionCases();
+  assert.strictEqual(cases.length, 21, `extension.js onMessage has ${cases.length} cases`);
+  const { router } = await rig();
+  assert.deepStrictEqual(Object.keys(router.handlers).sort(), [...cases].sort());
+});
+
+test('all 5 manifest commands are registered, in both manifests', async () => {
+  const { registered } = await rig();
+  const vs = require('../package.json').contributes.commands.map((c) => c.command);
+  const orcaIds = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca', 'orca-plugin.json'), 'utf8'))
+    .contributes.commands.map((c) => c.id);
+  assert.strictEqual(vs.length, 5);
+  assert.deepStrictEqual(Object.keys(registered).sort(), [...vs].sort());
+  assert.deepStrictEqual([...orcaIds].sort(), [...vs].sort());
+});
+
+test('no editor.open call ever passes an absolute path', async () => {
+  const r = await rig();
+  for (const p of [`${A}\\src\\x.js`, 'C:/work/alpha/src/y.js', 'src/z.js', 'src\\w.js', 'C:\\elsewhere\\q.js', '/etc/passwd'])
+    await r.router.route(A, { type: 'openFile', path: p });
+  const opens = r.calls.filter(([m]) => m === 'editor.open').map(([, prm]) => prm);
+  assert.deepStrictEqual(opens.map((o) => o.path), ['src/x.js', 'src/y.js', 'src/z.js', 'src/w.js']);
+  for (const o of opens) {
+    assert.ok(!path.isAbsolute(o.path) && !/^[A-Za-z]:/.test(o.path) && !o.path.startsWith('/'), o.path);
+    assert.strictEqual(o.workspaceId, 'w-a');
+  }
+  assert.strictEqual(r.posts.filter((x) => x.kind === 'info' && /inside this workspace/.test(x.text)).length, 2);
+});
+
+test('start: Off asks with a form, a plain folder is told why, On starts the runner', async () => {
+  let r = await rig();
+  await r.router.route(A, { type: 'start' });
+  assert.deepStrictEqual(r.posts, [{ kind: 'form', form: 'turnOnAndStart', text: 'Plan Runner is Off for this workspace.' }]);
+  assert.deepStrictEqual(r.started, []);
+  await r.router.route(PLAIN, { type: 'start' });
+  assert.match(r.posts.at(-1).text, /not a master-plan project/);
+  assert.ok(r.calls.some(([m]) => m === 'notifications.show'));
+  r = await rig({ enabled: true });
+  await r.router.route(A, { type: 'start' });
+  assert.deepStrictEqual(r.started, [A]);
+});
+
+test('setSetting clamps then writes through settings.set; unknown keys write nothing', async () => {
+  const r = await rig();
+  await r.router.route(A, { type: 'setSetting', key: 'maxTurns', value: 5000 });
+  await r.router.route(A, { type: 'setSetting', key: 'presenceToken', value: 'secret' });
+  assert.deepStrictEqual(r.calls.filter(([m]) => m === 'settings.set').map(([, p]) => p), [{ key: 'maxTurns', value: 1000 }]);
+  assert.strictEqual(r.posts.at(-1).kind, 'settings');
+});
+
+test('plain chat maps the Claude default to opus[1m] + high, like VS Code', async () => {
+  const r = await rig();
+  await r.router.route(A, { type: 'send', text: 'hi' });
+  assert.deepStrictEqual(r.chats[0].options, { model: 'opus[1m]', effort: 'high', permissionMode: 'auto' });
+  assert.strictEqual(r.chats[0].id, A);
+});
+
+test('MCP: open is a named gap, add runs in an Orca terminal in the workspace', async () => {
+  const r = await rig();
+  await r.router.route(A, { type: 'mcpAction', action: 'open' });
+  assert.match(r.posts.at(-1).text, /gap/);
+  await r.router.route(A, { type: 'mcpAction', action: 'add' });
+  await r.router.route(A, { type: 'mcpAction', action: 'remove', server: 'bad;rm' });
+  assert.deepStrictEqual(r.calls.filter(([m]) => m === 'terminal.create').map(([, p]) => p),
+    [{ workspaceId: 'w-a', title: 'claude mcp', command: 'claude mcp add' }]);
+  assert.match(r.posts.at(-1).text, /Refusing/);
+});
+
+test('every case and command survives having no focused project', async () => {
+  const r = await rig();
+  for (const type of Object.keys(r.router.handlers)) await r.router.route(null, { type });
+  await r.router.route(null, { type: 'no-such-case' });
+  const breakClaim = r.registered['planRunner.breakClaim'];
+  await breakClaim();
+  assert.ok(r.posts.some((x) => x.kind === 'form' && x.form === 'breakClaim'));
+});

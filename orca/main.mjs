@@ -3,11 +3,13 @@
 import guardLib from './lib/guard.js';
 import batcherLib from './lib/batcher.js';
 import projectsLib from './lib/projects.js';
+import routerLib from './lib/router.js';
 import session from '../src/session.js';
 
 const { guard } = guardLib;
 const { createBatcher } = batcherLib;
 const { createProjects } = projectsLib;
+const { createRouter } = routerLib;
 // Stamped by scripts/build-orca.js from package.json (esbuild `define`).
 const VERSION = __PLAN_RUNNER_VERSION__;
 const runtime = () => (process.versions.bun ? 'bun' : 'node');
@@ -33,6 +35,14 @@ export default function activate(orca) {
   orca.panels.handle('diag.projects', guard(async () => ({
     ok: true, focused: projects.focused(), workspaces: projects.workspaces.size, records: projects.records.size,
   }), 'diag.projects'));
+  // Panel → worker: every webview message arrives as one `msg` request (§5), routed for the
+  // focused project; the 5 manifest commands act on the focused project too.
+  const router = createRouter({ orca, projects, post: (item) => batcher.push(item), version: VERSION });
+  orca.panels.handle('msg', guard(async (m) => { await router.route(projects.focused(), m); return { ok: true }; }, 'msg'));
+  router.register();
+  orca.panels.handle('diag.router', guard(async () => ({
+    ok: true, cases: Object.keys(router.handlers).length, commands: Object.keys(router.commands).length,
+  }), 'diag.router'));
 }
 
 // S17 fills this: stop every live session before the 2 s grace runs out (22 W7).

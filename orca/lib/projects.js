@@ -78,9 +78,14 @@ function createProjects({
     return u;
   }
 
+  // Plan Runner's OWN Claude default (extension.js effectiveModel/Effort, S0093): the picker keeps
+  // '(default)', the engine gets opus[1m] + high. Codex keeps its own default.
   function project(rec) {
     const s = rec.state;
-    return { id: rec.path, path: rec.path, name: rec.name, engine: s.engine, model: s.model, effort: s.effort,
+    const pr = s.engine === 'claude';
+    const model = pr && s.model === '(default)' ? 'opus[1m]' : s.model;
+    const effort = pr && s.effort === '(default)' ? 'high' : s.effort;
+    return { id: rec.path, path: rec.path, name: rec.name, engine: s.engine, model, effort,
       mode: s.mode, lane: '', maxTurns: 0, maxStepsPerRun: 0, stopAtTime: '' };
   }
 
@@ -158,7 +163,7 @@ function createProjects({
   }
 
   return {
-    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor,
+    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor, project, usage,
     records, workspaces, focused: () => focused,
   };
 }

@@ -27,6 +27,9 @@ esbuild.buildSync({
   target: 'node20',
   outfile: path.join(dist, 'main.mjs'),
   define: { __PLAN_RUNNER_VERSION__: JSON.stringify(version) },
+  // src/mcp.js requires 'vscode' lazily, inside runCli/openConfig only — the Orca router never
+  // calls either (it uses terminal.create, P30-S10), so the require stays unresolved and unreached.
+  external: ['vscode'],
   banner: { js: "import { createRequire as __cr } from 'module'; import { fileURLToPath as __fu } from 'url'; "
     + "import { dirname as __dn } from 'path'; const require = __cr(import.meta.url); "
     + 'const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);' },
