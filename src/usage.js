@@ -10,6 +10,7 @@ const path = require('path');
 const os = require('os');
 const { findClaude } = require('./claude-path');
 const { codexFetch } = require('./codex-usage');
+const { killChild } = require('./kill');
 
 const SESSION_RE = /Current session:\s*(\d+)%/;
 const WEEK_RE = /Current week \(all models\):\s*(\d+)%/;
@@ -207,7 +208,7 @@ function defaultFetch({ timeoutMs = FETCH_TIMEOUT_MS, spawnFn = spawn, claudePat
     try { p = spawnFn(command, args, { ...options, cwd: os.homedir(), env: pollEnv() }); }
     catch (e) { return finish({ error: e.message }); }
     timer = setTimeout(() => {
-      try { p.kill(); } catch { /* already gone */ }
+      void killChild(p); // the whole tree: a wedged claude may hold children (kill.js)
       finish({ error: `no answer from \`claude -p /usage\` in ${Math.round(timeoutMs / 1000)}s` });
     }, timeoutMs);
     p.stdout.on('data', (d) => { out += d; });

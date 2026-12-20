@@ -5,6 +5,8 @@
 // answering a "needs you" prompt continues the SAME live session (streaming input mode).
 const { ALLOWED_TOOLS } = require('./constants');
 const { findClaude } = require('./claude-path');
+const { spawn } = require('child_process');
+const { killChild } = require('./kill');
 
 // Shown once when no claude binary resolves (env/PATH/bundle all absent) — never start a
 // session we can't run (D-019). One-time PER PROJECT id (P30-S01): a missing install doesn't spam
@@ -336,7 +338,8 @@ function start({ id, cwd, prompt, options }, hooks = {}) {
   const input = inputQueue(prompt);
   const opts = sdkOptions(cwd, { ...options, claudePath });
   opts.canUseTool = makeCanUseTool(id); // also answers AskUserQuestion (renders the choice card)
-  const entry = { q: null, input, aborted: false };
+  const entry = { q: null, input, aborted: false, child: null };
+  opts.spawnClaudeCodeProcess = (so) => (entry.child = spawnClaude(so)); // stopAll needs its pid
   sessions.set(id, entry);
   (async () => {
     try {
@@ -397,6 +400,22 @@ function stop(id) {
   try { settle(entry.q && entry.q.return && entry.q.return()); } catch { /* already ended */ }
 }
 
-module.exports = { start, send, chat, stop, interrupt, currentSessionId, mcpStatus, mapMessage,
+// The SDK's own spawn (spawnLocalProcess, sdk 0.3.207), done here so the session keeps the
+// ChildProcess: claude.exe's pid is what a tree-kill needs. stderr ignored, as the SDK does
+// when no stderr callback is set; `signal` is the SDK's forwarded abort (fires after its grace).
+function spawnClaude({ command, args, cwd, env, signal }) {
+  return spawn(command, args, { cwd, env, signal, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+}
+
+// Stop every live session (P30-S02). With `kill`, also tree-kill each claude.exe — the Bash
+// tool's tree outlives its parent otherwise (research 25 Q3) — all at once, resolving when
+// every tree is dead. Serial tree-kills (~1.3 s each) would overrun Orca's 2 s deactivate.
+async function stopAll(opts = {}) {
+  const children = [...sessions.values()].map((e) => e.child).filter(Boolean);
+  [...sessions.keys()].forEach(stop);
+  if (opts.kill) await Promise.all(children.map(killChild));
+}
+
+module.exports = { start, send, chat, stop, stopAll, interrupt, currentSessionId, mcpStatus, mapMessage,
   setQuery, getQuery, sdkOptions, modeToPermission, resolvePermission, resolveDialog, setSink, defaultSend, sessions,
   resolvedModel, supportedModels, fetchModels, pending };

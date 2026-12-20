@@ -7,6 +7,9 @@
 const { spawn, execFileSync } = require('child_process');
 const { findCodex } = require('./codex-path');
 const session = require('./session'); // reuse the shared panel sink (extension sets it once)
+// SIGINT doesn't reliably kill codex.exe or its child tree on Windows (hung turns pile up),
+// so every kill here is kill.js's tree-kill (POSIX: SIGKILL).
+const { killChild } = require('./kill');
 
 // ── Pure mapper (the tested core) ───────────────────────────────────────────────
 // mapCodexEvent(evt) → zero+ thin UI events. Same event vocabulary as session.mapMessage:
@@ -244,16 +247,6 @@ function handleLine(id, entry, line, send) {
   }
 }
 
-// SIGINT doesn't reliably kill codex.exe or its child tree on Windows (hung turns pile up),
-// so terminate the whole tree with `taskkill /T /F` on win32; POSIX falls back to SIGKILL.
-function killChild(child) {
-  if (!child || child.pid == null) return;
-  if (process.platform === 'win32') {
-    try { spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }); return; } catch { /* fall through */ }
-  }
-  try { child.kill('SIGKILL'); } catch { /* already gone */ }
-}
-
 // Whether a child `close` should surface an error to the Runner. An aborted turn (a usage-pause
 // interrupt) or one that already produced a result stays silent — otherwise every pause emits a
 // bogus "codex exited". (P05-S02)
@@ -262,12 +255,13 @@ function exitError(entry, stderr, code) {
   return stderr.trim() || `codex exited with code ${code}`;
 }
 
+// Resolves once the turn's tree is dead (immediately when nothing is live).
 function killLive(id) {
   const e = live.get(id);
-  if (!e) return;
+  if (!e) return Promise.resolve();
   e.aborted = true;
   live.delete(id);
-  killChild(e.child);
+  return killChild(e.child);
 }
 
 // Spawn ONE codex turn (fresh or a resume) and stream its JSONL through `send`.
@@ -348,11 +342,18 @@ function interrupt(id) {
 
 // Teardown between steps: kill the turn AND drop the thread id so the next step starts fresh.
 function stop(id) {
-  killLive(id);
   threadIds.delete(id);
   ctx.delete(id);
+  return killLive(id);
 }
 
-module.exports = { start, send, chat, interrupt, stop, currentSessionId, mcpStatus,
+// Stop every live turn at once (P30-S02). A codex stop always tree-kills; `kill` makes the
+// promise wait until every tree is dead — the kills start together, never one after another.
+async function stopAll({ kill = false } = {}) {
+  const kills = [...live.keys()].map(stop);
+  if (kill) await Promise.all(kills);
+}
+
+module.exports = { start, send, chat, interrupt, stop, stopAll, live, currentSessionId, mcpStatus,
   mapCodexEvent, mapItem, buildArgs, permissionArgs, CODEX_CAPS, defaultSend, exitError,
   supportsAutoReview, codexCaps, AUTO_REVIEW_UNAVAILABLE_MSG, reviewNote };
