@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 // A temp master-plan project whose NEXT pointer stays on one step (the turn never advances
 // it here — we only exercise pause/resume within the step).
@@ -31,7 +31,7 @@ function fakeSession() {
   return { calls, restore };
 }
 
-test('over-threshold mid-turn interrupts once; back-under resumes with the captured id', () => {
+test('over-threshold mid-turn interrupts once; back-under resumes with the captured id', async () => {
   const { calls, restore } = fakeSession();
   try {
     const gate = { over: false, isOverThreshold() { return this.over; } };
@@ -41,7 +41,7 @@ test('over-threshold mid-turn interrupts once; back-under resumes with the captu
     r.on('paused', (d) => events.push(['paused', d.reason]));
     r.on('resumed', () => events.push(['resumed']));
 
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(calls.start.length, 1, 'step started a fresh session');
     assert.ok(!('resume' in calls.start[0].options), 'first start is a fresh context (no resume)');
 
@@ -50,7 +50,7 @@ test('over-threshold mid-turn interrupts once; back-under resumes with the captu
     assert.strictEqual(r.paused, true, 'runner marked paused');
     assert.strictEqual(events[0][0], 'paused');
 
-    r.onUsageUpdate();                          // still over → no double interrupt, no resume
+    r.onUsageUpdate(); await flush();                          // still over → no double interrupt, no resume
     assert.strictEqual(calls.interrupt, 1, 'no second interrupt while still over');
     assert.strictEqual(calls.start.length, 1, 'no resume while still over');
 
@@ -62,14 +62,14 @@ test('over-threshold mid-turn interrupts once; back-under resumes with the captu
   } finally { restore(); }
 });
 
-test('Stop cancels a pending resume', () => {
+test('Stop cancels a pending resume', async () => {
   const { calls, restore } = fakeSession();
   try {
     const gate = { over: false, isOverThreshold() { return this.over; } };
     const r = new Runner(tempProject('P01-S08'));
     r.usageGate = gate;
 
-    r.start();
+    r.start(); await flush();
     gate.over = true; r.onUsageUpdate();       // pause mid-turn
     assert.strictEqual(r.paused, true);
 
@@ -97,24 +97,24 @@ function fakeCodex() {
 
 // P07-S02 (D-023): owner-driven Pause/Resume, and the usage gate must NOT
 // auto-resume a manual hold when usage happens to drop.
-test('manual Pause holds; a usage drop does NOT auto-resume; resumeManual re-enters the step', () => {
+test('manual Pause holds; a usage drop does NOT auto-resume; resumeManual re-enters the step', async () => {
   const { calls, restore } = fakeSession();
   try {
     const gate = { over: false, isOverThreshold() { return this.over; } };
     const r = new Runner(tempProject('P07-S02'));
     r.usageGate = gate;
 
-    r.start();
+    r.start(); await flush();
     r.pauseManual();                            // owner pauses a live turn (usage is under)
     assert.strictEqual(calls.interrupt, 1, 'manual pause interrupts the turn');
     assert.strictEqual(r.paused, true);
     assert.strictEqual(r.manualPause, true, 'flagged as a manual hold');
 
-    r.onUsageUpdate();                          // usage under (never went over) — must not resume
+    r.onUsageUpdate(); await flush();                          // usage under (never went over) — must not resume
     assert.strictEqual(calls.start.length, 1, 'a usage tick never auto-resumes a manual pause');
     assert.strictEqual(r.paused, true, 'still held');
 
-    r.resumeManual();                           // owner resumes → same step, captured id
+    r.resumeManual(); await flush();                           // owner resumes → same step, captured id
     assert.strictEqual(calls.start.length, 2, 'resume re-entered the session');
     assert.strictEqual(calls.start[1].options.resume, 'sess-live', 'resumed with the captured id');
     assert.strictEqual(r.paused, false);
@@ -125,13 +125,13 @@ test('manual Pause holds; a usage drop does NOT auto-resume; resumeManual re-ent
 // P16-S09 (D-077) retires D-023's Claude-only half: `codex exec resume <SESSION_ID> [PROMPT]`
 // is a real CLI subcommand (observed on codex-cli 0.144.2), and the usage gate has driven this
 // exact interrupt→resume path on Codex since P16-S08. So the manual hold works there too.
-test('manual Pause holds a Codex turn and resumes it on the persisted thread id', () => {
+test('manual Pause holds a Codex turn and resumes it on the persisted thread id', async () => {
   const { calls, restore } = fakeCodex();
   try {
     const r = new Runner(tempProject('P16-S09', 'codex'));
     r.usageGate = { over: false, isOverThreshold() { return false; } };
 
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(calls.start.length, 1, 'step started a fresh Codex turn');
 
     r.pauseManual();
@@ -140,10 +140,10 @@ test('manual Pause holds a Codex turn and resumes it on the persisted thread id'
     assert.strictEqual(r.manualPause, true, 'flagged as a manual hold');
     assert.strictEqual(r._turnLive, false, 'the turn is not left marked live');
 
-    r.onUsageUpdate();                          // usage under — must not auto-resume a manual hold
+    r.onUsageUpdate(); await flush();                          // usage under — must not auto-resume a manual hold
     assert.strictEqual(calls.start.length, 1, 'a usage tick never auto-resumes a manual pause');
 
-    r.resumeManual();
+    r.resumeManual(); await flush();
     assert.strictEqual(calls.start.length, 2, 'resume re-entered the same step');
     assert.strictEqual(calls.start[1].options.resume, 'thread-live', 'resumed onto the Codex thread id');
     assert.strictEqual(r.paused, false);
@@ -152,15 +152,15 @@ test('manual Pause holds a Codex turn and resumes it on the persisted thread id'
 });
 
 // D-074: the parity change must not alter Claude. Same sequence, Claude provider, unchanged.
-test('the Codex parity change leaves the Claude manual-hold path byte-identical', () => {
+test('the Codex parity change leaves the Claude manual-hold path byte-identical', async () => {
   const { calls, restore } = fakeSession();
   try {
     const r = new Runner(tempProject('P16-S09'));
     r.usageGate = { over: false, isOverThreshold() { return false; } };
-    r.start();
+    r.start(); await flush();
     r.pauseManual();
     assert.strictEqual(calls.interrupt, 1, 'Claude still interrupts on a manual pause');
-    r.resumeManual();
+    r.resumeManual(); await flush();
     assert.strictEqual(calls.start[1].options.resume, 'sess-live', 'Claude still resumes its SDK session id');
   } finally { restore(); }
 });

@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const codex = require('../src/codex');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 const HEAD = '#### [P05-S03] A step  `[M]`  `[deps: —]`  `[owner-gate: no]`';
 
@@ -85,20 +85,20 @@ function runner(p) {
 
 // start → errored → retry (live) → pause → resume (ends on NEEDS OWNER = needs-you) → answer. The
 // resume ends on NEEDS OWNER so a tagged step stops there too — a bare clean end would step it up (S05).
-function driveEveryPath(t, p) {
+async function driveEveryPath(t, p) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const stub = stubProviders(['error', 'live', 'owner']);
   try {
     const r = runner(p);
     const statuses = [];
     r.on('status', (s) => statuses.push(s));
-    r.start();
-    t.mock.timers.tick(0);        // the retry's backoff (0ms)
-    r.onUsageUpdate();            // a poll mid-turn asks the gate too
+    r.start(); await flush();
+    await tick(t, 0);        // the retry's backoff (0ms)
+    r.onUsageUpdate(); await flush();            // a poll mid-turn asks the gate too
     r.pauseManual();
-    r.resumeManual();
+    r.resumeManual(); await flush();
     assert.ok(r.needsYou, 'the resumed turn ended with the pointer unchanged → needs-you');
-    r.answer('carry on');
+    r.answer('carry on'); await flush();
     return { r, calls: stub.calls, statuses };
   } finally { stub.restore(); }
 }
@@ -106,9 +106,9 @@ function driveEveryPath(t, p) {
 const today = (p, extra) => ({ model: p.model, effort: p.effort, permissionMode: p.mode, maxTurns: p.maxTurns, ...extra });
 
 for (const engine of ['claude', 'codex']) {
-  test(`untagged (${engine}): every session's options and the gate argument are today's, exactly`, (t) => {
+  test(`untagged (${engine}): every session's options and the gate argument are today's, exactly`, async (t) => {
     const p = tempProject(engine);
-    const { r, calls, statuses } = driveEveryPath(t, p);
+    const { r, calls, statuses } = await driveEveryPath(t, p);
     assert.deepEqual(calls.map((c) => c.kind), ['start', 'start', 'start', 'chat'], 'start, retry, resume, answer');
     assert.deepEqual(calls[0].options, today(p), 'start');
     assert.deepEqual(calls[1].options, today(p), 'retry');
@@ -119,22 +119,22 @@ for (const engine of ['claude', 'codex']) {
     assert.ok(statuses.some((s) => s.detail === 'Running P05-S03'), 'status detail unchanged');
   });
 
-  test(`a half-tagged heading (${engine}) is untagged — the dropdown runs it`, (t) => {
+  test(`a half-tagged heading (${engine}) is untagged — the dropdown runs it`, async (t) => {
     const p = tempProject(engine, '  `[model: sonnet]`');
-    const { calls } = driveEveryPath(t, p);
+    const { calls } = await driveEveryPath(t, p);
     assert.deepEqual(calls[0].options, today(p));
   });
 }
 
 // P26-S03: the step's heading in two same-numbered plan files → untagged (the dropdown runs it), and
 // the one Running status line names both files instead of falling back without a word.
-test('heading in two PLAN-05 files: the dropdown runs it and the status names both files', (t) => {
+test('heading in two PLAN-05 files: the dropdown runs it and the status names both files', async (t) => {
   const p = tempProject('claude', '  `[model: sonnet]`  `[effort: medium]`');
   fs.writeFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-y.md'), `# PLAN-05
 ${HEAD}
 body
 `);
-  const { calls, statuses } = driveEveryPath(t, p);
+  const { calls, statuses } = await driveEveryPath(t, p);
   assert.deepEqual(calls[0].options, today(p));
   assert.ok(statuses.some((s) => s.detail === 'Running P05-S03 · tags not read: the step is in PLAN-05-x.md and PLAN-05-y.md'),
     statuses.map((s) => s.detail).join(' | '));
@@ -146,9 +146,9 @@ const TAGGED = [
   { engine: 'codex', tags: '  `[model: haiku]`  `[effort: max]`', model: 'gpt-5.6-luna', effort: 'xhigh' },
 ];
 for (const c of TAGGED) {
-  test(`tagged (${c.engine}, ${c.model}/${c.effort}): start, retry, resume and answer all carry it`, (t) => {
+  test(`tagged (${c.engine}, ${c.model}/${c.effort}): start, retry, resume and answer all carry it`, async (t) => {
     const p = tempProject(c.engine, c.tags);
-    const { r, calls, statuses } = driveEveryPath(t, p);
+    const { r, calls, statuses } = await driveEveryPath(t, p);
     const want = { model: c.model, effort: c.effort, permissionMode: p.mode, maxTurns: p.maxTurns };
     assert.deepEqual(calls.map((x) => x.options), [want, want, { ...want, resume: 'sess-1' }, { ...want, resume: 'sess-1' }]);
     assert.ok(r.gateModels.length >= 2 && r.gateModels.every((m) => m === c.model), 'gate asked about the step\'s model');
@@ -161,23 +161,23 @@ for (const c of TAGGED) {
 // A-P24-03: every real PROGRESS.md writes `NEXT: <id> — <title>`, and the bare `NEXT: P05-S03` above
 // hid that the runner passes the whole pointer to stepTags. The owner's S08b smoke ran both tagged
 // fixture steps on the dropdown because of it.
-test('a titled pointer (the real PROGRESS.md form) still runs the step on its tags', (t) => {
+test('a titled pointer (the real PROGRESS.md form) still runs the step on its tags', async (t) => {
   const p = tempProject('claude', '  `[model: sonnet]`  `[effort: medium]`');
   fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: P05-S03 — A step\n');
-  const { calls } = driveEveryPath(t, p);
+  const { calls } = await driveEveryPath(t, p);
   assert.equal(calls[0].options.model, 'sonnet');
   assert.equal(calls[0].options.effort, 'medium');
 });
 
-test('a restart starts at the tier the ledger says it already reached (effort raised to high)', (t) => {
+test('a restart starts at the tier the ledger says it already reached (effort raised to high)', async (t) => {
   const p = tempProject('claude', '  `[model: haiku]`  `[effort: low]`',
     [{ kind: 'escalation', stepId: 'P05-S03', from: 'haiku', to: 'opus', reason: 'errored', at: 'x' }]);
-  const { calls } = driveEveryPath(t, p);
+  const { calls } = await driveEveryPath(t, p);
   assert.equal(calls[0].options.model, 'opus[1m]');
   assert.equal(calls[0].options.effort, 'high');
 });
 
-test('the done record carries the model it ran on plus adaptive/escalations; PLAN COMPLETE uses the dropdown', (t) => {
+test('the done record carries the model it ran on plus adaptive/escalations; PLAN COMPLETE uses the dropdown', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('claude', '  `[model: sonnet]`  `[effort: low]`');
   const stub = stubProviders([]);
@@ -191,8 +191,8 @@ test('the done record carries the model it ran on plus adaptive/escalations; PLA
   };
   try {
     const r = runner(p);
-    r.start();
-    for (let i = 0; i < 5; i++) t.mock.timers.tick(0);
+    r.start(); await flush();
+    for (let i = 0; i < 5; i++) await tick(t, 0);
     const done = r.ledger.find((x) => x.outcome === 'done');
     assert.equal(done.model, 'sonnet');
     assert.equal(done.effort, 'low');
@@ -207,15 +207,15 @@ test('the done record carries the model it ran on plus adaptive/escalations; PLA
 // ---- P24-S05: step up one tier before stopping (D-105, §Adaptive effort "The three triggers") ----
 
 // Run `script` to rest (every retry backoff is 0ms under mocked timers) and return what happened.
-function drive(t, p, script) {
+async function drive(t, p, script) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const stub = stubProviders(script);
   try {
     const r = runner(p);
     const statuses = [];
     r.on('status', (s) => statuses.push(s));
-    r.start();
-    for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+    r.start(); await flush();
+    for (let i = 0; i < 40; i++) await tick(t, 0);
     const ups = r.ledger.filter((x) => x.kind === 'escalation');
     const nudges = r.ledger.filter((x) => x.kind === 'nudge');
     return { r, calls: stub.calls, statuses, ups, nudges };
@@ -230,8 +230,8 @@ const ERR3 = ['error', 'error', 'error'];
 const hops = (ups) => ups.map(({ from, to, reason }) => [from, to, reason]);
 
 for (const engine of ['claude', 'codex']) {
-  test(`errored (${engine}): a spent retry budget steps up one tier into a FRESH session, budget reset`, (t) => {
-    const { r, calls, statuses, ups } = drive(t, tempProject(engine, SONNET), [...ERR3, 'live']);
+  test(`errored (${engine}): a spent retry budget steps up one tier into a FRESH session, budget reset`, async (t) => {
+    const { r, calls, statuses, ups } = await drive(t, tempProject(engine, SONNET), [...ERR3, 'live']);
     assert.equal(calls.length, 4, 'start + 2 retries on sonnet, then one fresh start on opus');
     assert.equal(calls[3].options.model, OPUS[engine]);
     assert.equal(calls[3].options.effort, 'high', 'effort raised to at least high');
@@ -245,8 +245,8 @@ for (const engine of ['claude', 'codex']) {
   });
 
   // ---- P28-S02: a clean stop gets one nudge, then waits (D-126, CONTRACTS §Clean-stop nudge) ----
-  test(`nudge (${engine}): the first clean end RESUMES the same session on the SAME tier with NUDGE_PROMPT`, (t) => {
-    const { r, calls, ups, nudges } = drive(t, tempProject(engine, SONNET), ['idle', 'live']);
+  test(`nudge (${engine}): the first clean end RESUMES the same session on the SAME tier with NUDGE_PROMPT`, async (t) => {
+    const { r, calls, ups, nudges } = await drive(t, tempProject(engine, SONNET), ['idle', 'live']);
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1].options, { ...calls[0].options, resume: 'sess-1' }, 'same session id, same tier');
     assert.equal(calls[1].prompt, NUDGE_PROMPT);
@@ -256,8 +256,8 @@ for (const engine of ['claude', 'codex']) {
     assert.equal(r.needsYou, false);
   });
 
-  test(`nudge (${engine}): the second clean end waits on the owner with today's text`, (t) => {
-    const { r, calls, statuses, ups, nudges } = drive(t, tempProject(engine, SONNET), ['idle', 'idle']);
+  test(`nudge (${engine}): the second clean end waits on the owner with today's text`, async (t) => {
+    const { r, calls, statuses, ups, nudges } = await drive(t, tempProject(engine, SONNET), ['idle', 'idle']);
     assert.equal(calls.length, 2);
     assert.equal(nudges.length, 1);
     assert.equal(ups.length, 0);
@@ -265,54 +265,54 @@ for (const engine of ['claude', 'codex']) {
     assert.equal(statuses[statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
   });
 
-  test(`nudge (${engine}): the status says it is nudging and what the turn last said`, (t) => {
-    const { statuses } = drive(t, tempProject(engine, SONNET), ['quit', 'live']);
+  test(`nudge (${engine}): the status says it is nudging and what the turn last said`, async (t) => {
+    const { statuses } = await drive(t, tempProject(engine, SONNET), ['quit', 'live']);
     const flat = QUIT.replace(/\s+/g, ' ');
     assert.ok(statuses.some((s) => s.detail === 'P05-S03 ended without advancing NEXT — nudging it once to '
       + `finish: "${flat.slice(0, 100)}…"`), statuses.map((s) => s.detail).join('\n'));
   });
 
-  test(`NEEDS OWNER (${engine}): a turn ending on it is never nudged or escalated — needs-you as today`, (t) => {
-    const { r, calls, ups, nudges } = drive(t, tempProject(engine, SONNET), ['owner']);
+  test(`NEEDS OWNER (${engine}): a turn ending on it is never nudged or escalated — needs-you as today`, async (t) => {
+    const { r, calls, ups, nudges } = await drive(t, tempProject(engine, SONNET), ['owner']);
     assert.equal(calls.length, 1);
     assert.equal(ups.length, 0);
     assert.equal(nudges.length, 0);
     assert.ok(r.needsYou);
   });
 
-  test(`stuck (${engine}): diagnosis firing at step start steps up once before the session starts`, (t) => {
+  test(`stuck (${engine}): diagnosis firing at step start steps up once before the session starts`, async (t) => {
     const seen = [1, 2, 3].map(() => ({ kind: 'step-attempt', stepId: 'P05-S03', head: 'abc1234', at: 'x' }));
-    const { calls, statuses, ups } = drive(t, tempProject(engine, SONNET, seen), ['live']);
+    const { calls, statuses, ups } = await drive(t, tempProject(engine, SONNET, seen), ['live']);
     assert.equal(calls.length, 1, 'no session ever ran on the old tier');
     assert.equal(calls[0].options.model, OPUS[engine]);
     assert.deepEqual(hops(ups), [['sonnet', 'opus', 'stuck']]);
     assert.equal(statuses[statuses.length - 1].state, 'diagnosing', 'diagnosis mode still owns the state');
   });
 
-  test(`owner-gated (${engine}): a tagged [owner-gate: yes] step never steps up`, (t) => {
+  test(`owner-gated (${engine}): a tagged [owner-gate: yes] step never steps up`, async (t) => {
     // §Owner steps (P28-S06): it holds with no session first; the owner's answer starts it.
     const head = HEAD.replace('owner-gate: no', 'owner-gate: yes');
     t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
     const stub = stubProviders([...ERR3]);
     try {
       const r = runner(tempProject(engine, SONNET, null, head));
-      r.start();
+      r.start(); await flush();
       assert.equal(stub.calls.length, 0, 'held: no session yet');
-      r.answer('done it');
-      for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+      r.answer('done it'); await flush();
+      for (let i = 0; i < 40; i++) await tick(t, 0);
       assert.equal(stub.calls.length, 3);
       assert.equal(r.ledger.filter((x) => x.kind === 'escalation').length, 0);
       assert.ok(r.needsYou);
     } finally { stub.restore(); t.mock.timers.reset(); }
   });
 
-  test(`untagged (${engine}): every failure path is exactly as before — no escalation, no record`, (t) => {
+  test(`untagged (${engine}): every failure path is exactly as before — no escalation, no record`, async (t) => {
     const p = tempProject(engine);
-    const err = drive(t, p, [...ERR3]);
+    const err = await drive(t, p, [...ERR3]);
     assert.equal(err.calls.length, 3);
     assert.equal(err.statuses[err.statuses.length - 1].detail,
       'P05-S03: errored (retried 2×) — answer in the panel to continue, or Stop');
-    const idle = drive(t, tempProject(engine), ['idle']);
+    const idle = await drive(t, tempProject(engine), ['idle']);
     assert.equal(idle.calls.length, 1);
     assert.equal(idle.statuses[idle.statuses.length - 1].detail, 'P05-S03: waiting on you — answer in the panel');
     for (const run of [err, idle]) {
@@ -323,15 +323,15 @@ for (const engine of ['claude', 'codex']) {
   });
 }
 
-test('the Codex ladder stops at opus: sonnet → sol once, then needs-you', (t) => {
-  const { r, calls, ups } = drive(t, tempProject('codex', SONNET), [...ERR3, ...ERR3]);
+test('the Codex ladder stops at opus: sonnet → sol once, then needs-you', async (t) => {
+  const { r, calls, ups } = await drive(t, tempProject('codex', SONNET), [...ERR3, ...ERR3]);
   assert.equal(calls.length, 6);
   assert.deepEqual(ups.map((u) => u.to), ['opus']);
   assert.ok(r.needsYou);
 });
 
-test('the Claude ladder climbs one tier per trigger to fable, then needs-you exactly as before', (t) => {
-  const { r, calls, statuses, ups } = drive(t, tempProject('claude', SONNET), [...ERR3, ...ERR3, ...ERR3]);
+test('the Claude ladder climbs one tier per trigger to fable, then needs-you exactly as before', async (t) => {
+  const { r, calls, statuses, ups } = await drive(t, tempProject('claude', SONNET), [...ERR3, ...ERR3, ...ERR3]);
   assert.deepEqual(calls.map((c) => c.options.model), [...Array(3).fill('sonnet'), ...Array(3).fill('opus[1m]'),
     ...Array(3).fill('fable')]);
   assert.deepEqual(ups.map((u) => `${u.from}>${u.to}`), ['sonnet>opus', 'opus>fable']);
@@ -340,41 +340,41 @@ test('the Claude ladder climbs one tier per trigger to fable, then needs-you exa
     'P05-S03: errored (retried 2×) — answer in the panel to continue, or Stop');
 });
 
-test('top tier: a tagged fable step that stops clean is nudged once on fable, then needs-you', (t) => {
+test('top tier: a tagged fable step that stops clean is nudged once on fable, then needs-you', async (t) => {
   const FABLE = '  `[model: fable]`  `[effort: high]`';
-  const { r, calls, ups, nudges } = drive(t, tempProject('claude', FABLE), ['idle', 'idle']);
+  const { r, calls, ups, nudges } = await drive(t, tempProject('claude', FABLE), ['idle', 'idle']);
   assert.deepEqual(calls.map((c) => c.options.model), ['fable', 'fable']);
   assert.equal(ups.length, 0);
   assert.equal(nudges.length, 1);
   assert.ok(r.needsYou);
 });
 
-test('a nudged step that then advances: done on its own tier, no escalation counted', (t) => {
-  const { r } = drive(t, tempProject('claude', SONNET), ['idle', 'advance', 'live']);
+test('a nudged step that then advances: done on its own tier, no escalation counted', async (t) => {
+  const { r } = await drive(t, tempProject('claude', SONNET), ['idle', 'advance', 'live']);
   const done = r.ledger.find((x) => x.outcome === 'done');
   assert.equal(done.model, 'sonnet');
   assert.equal(done.escalations, 0);
 });
 
-test('the next step can be nudged again — the flag resets per step', (t) => {
+test('the next step can be nudged again — the flag resets per step', async (t) => {
   const p = tempProject('claude', SONNET);
   fs.appendFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
     `${HEAD.replace('P05-S03', 'P05-S04')}${SONNET}\nbody\n`);
-  const { r, calls, nudges } = drive(t, p, ['idle', 'advance', 'idle', 'live']);
+  const { r, calls, nudges } = await drive(t, p, ['idle', 'advance', 'idle', 'live']);
   assert.deepEqual(nudges.map((n) => n.stepId), ['P05-S03', 'P05-S04']);
   assert.equal(calls[calls.length - 1].prompt, NUDGE_PROMPT);
   assert.equal(r.needsYou, false);
 });
 
-test('an error retry inside the step keeps the nudge flag: one nudge per step, not per session', (t) => {
-  const { r, calls, nudges } = drive(t, tempProject('claude', SONNET), ['idle', 'error', 'idle']);
+test('an error retry inside the step keeps the nudge flag: one nudge per step, not per session', async (t) => {
+  const { r, calls, nudges } = await drive(t, tempProject('claude', SONNET), ['idle', 'error', 'idle']);
   assert.equal(calls.length, 3, 'start, the nudge (errors), a fresh retry (stops clean)');
   assert.equal(nudges.length, 1);
   assert.ok(r.needsYou);
 });
 
-test('the done record names the tier it finished on and counts the escalation', (t) => {
-  const { r } = drive(t, tempProject('claude', SONNET), [...ERR3, 'advance', 'live']);
+test('the done record names the tier it finished on and counts the escalation', async (t) => {
+  const { r } = await drive(t, tempProject('claude', SONNET), [...ERR3, 'advance', 'live']);
   const done = r.ledger.find((x) => x.outcome === 'done');
   assert.equal(done.model, 'opus[1m]');
   assert.equal(done.effort, 'high');
@@ -382,9 +382,9 @@ test('the done record names the tier it finished on and counts the escalation', 
   assert.equal(done.escalations, 1);
 });
 
-test('a restart resumes at reachedTier and still counts the escalations already in the ledger', (t) => {
+test('a restart resumes at reachedTier and still counts the escalations already in the ledger', async (t) => {
   const prior = [{ kind: 'escalation', stepId: 'P05-S03', from: 'sonnet', to: 'opus', reason: 'unfinished', at: 'x' }];
-  const { r, calls } = drive(t, tempProject('claude', SONNET, prior), ['advance', 'live']);
+  const { r, calls } = await drive(t, tempProject('claude', SONNET, prior), ['advance', 'live']);
   assert.equal(calls[0].options.model, 'opus[1m]');
   assert.equal(r.ledger.find((x) => x.outcome === 'done').escalations, 1);
 });
@@ -393,7 +393,7 @@ test('a restart resumes at reachedTier and still counts the escalations already 
 
 // Like drive(), but the owner replies once the first turn has come to rest. `reply` scripts the reply
 // turn: 'idle' ends it clean with the pointer unchanged, 'error' errors it, 'advance' moves NEXT on.
-function driveReply(t, p, script, reply) {
+async function driveReply(t, p, script, reply) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const stub = stubProviders(script);
   for (const mod of [session, codex]) {
@@ -407,11 +407,11 @@ function driveReply(t, p, script, reply) {
     const r = runner(p);
     const statuses = [];
     r.on('status', (s) => statuses.push(s));
-    r.start();
-    for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+    r.start(); await flush();
+    for (let i = 0; i < 40; i++) await tick(t, 0);
     assert.ok(r.needsYou, 'the first turn stopped for the owner');
-    r.answer('explain the issues to me so I can decide');
-    for (let i = 0; i < 40; i++) t.mock.timers.tick(0);
+    r.answer('explain the issues to me so I can decide'); await flush();
+    for (let i = 0; i < 40; i++) await tick(t, 0);
     const ups = r.ledger.filter((x) => x.kind === 'escalation');
     const nudges = r.ledger.filter((x) => x.kind === 'nudge');
     return { r, calls: stub.calls, statuses, ups, nudges };
@@ -419,8 +419,8 @@ function driveReply(t, p, script, reply) {
 }
 
 for (const engine of ['claude', 'codex']) {
-  test(`(a) owner reply (${engine}): NEEDS OWNER, a reply, a clean end → needs-you, no escalation`, (t) => {
-    const { r, calls, statuses, ups, nudges } = driveReply(t, tempProject(engine, SONNET), ['owner'], 'idle');
+  test(`(a) owner reply (${engine}): NEEDS OWNER, a reply, a clean end → needs-you, no escalation`, async (t) => {
+    const { r, calls, statuses, ups, nudges } = await driveReply(t, tempProject(engine, SONNET), ['owner'], 'idle');
     assert.deepEqual(calls.map((c) => c.kind), ['start', 'chat'], 'no resume, no nudge');
     assert.equal(ups.length, 0, 'no escalation record');
     assert.equal(nudges.length, 0, 'no nudge record');
@@ -430,26 +430,26 @@ for (const engine of ['claude', 'codex']) {
   });
 }
 
-test('(b) no reply: a clean end with the pointer unchanged is nudged (P28-S02 replaced the step-up)', (t) => {
-  const { r, ups, nudges } = drive(t, tempProject('claude', SONNET), ['idle', 'live']);
+test('(b) no reply: a clean end with the pointer unchanged is nudged (P28-S02 replaced the step-up)', async (t) => {
+  const { r, ups, nudges } = await drive(t, tempProject('claude', SONNET), ['idle', 'live']);
   assert.equal(r.ownerReplied, false);
   assert.equal(ups.length, 0);
   assert.equal(nudges.length, 1);
 });
 
-test('(c) the step after a replied one is nudged again — the flag resets per step', (t) => {
+test('(c) the step after a replied one is nudged again — the flag resets per step', async (t) => {
   const p = tempProject('claude', SONNET);
   fs.appendFileSync(path.join(p.path, 'planning', 'plans', 'PLAN-05-x.md'),
     `${HEAD.replace('P05-S03', 'P05-S04')}${SONNET}\nbody\n`);
-  const { r, calls, ups, nudges } = driveReply(t, p, ['owner', 'idle', 'live'], 'advance');
+  const { r, calls, ups, nudges } = await driveReply(t, p, ['owner', 'idle', 'live'], 'advance');
   assert.equal(r.ownerReplied, false);
   assert.equal(ups.length, 0);
   assert.deepEqual(nudges.map((n) => n.stepId), ['P05-S04']);
   assert.equal(calls[calls.length - 1].prompt, NUDGE_PROMPT);
 });
 
-test('(d) errored with the budget spent after a reply → today\'s `errored` step-up, flag kept', (t) => {
-  const { r, calls, ups } = driveReply(t, tempProject('claude', SONNET), ['owner', 'error', 'error', 'live'], 'error');
+test('(d) errored with the budget spent after a reply → today\'s `errored` step-up, flag kept', async (t) => {
+  const { r, calls, ups } = await driveReply(t, tempProject('claude', SONNET), ['owner', 'error', 'error', 'live'], 'error');
   assert.deepEqual(hops(ups), [['sonnet', 'opus', 'errored']]);
   const last = calls[calls.length - 1];
   assert.equal(last.options.model, 'opus[1m]');

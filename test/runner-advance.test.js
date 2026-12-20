@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 const { MASTER_PLAN_PROMPT, STEP_PROMPT } = require('../src/constants');
 
 function tempProject(step) {
@@ -39,7 +39,7 @@ function fakeScripted(dir, script) {
   return { calls, restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
-test('PLAN COMPLETE → runs master-plan once, then continues into the next plan\'s step', (t) => {
+test('PLAN COMPLETE → runs master-plan once, then continues into the next plan\'s step', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('PLAN COMPLETE');
   // master-plan activates the queued plan (→ S1); S1 then finishes the project (→ none).
@@ -52,15 +52,15 @@ test('PLAN COMPLETE → runs master-plan once, then continues into the next plan
     let done = null;
     r.on('done', (d) => { done = d; });
 
-    r.start();
-    t.mock.timers.tick(0); // drain the setImmediate chain (master-plan end → S1 → finish)
+    r.start(); await flush();
+    await tick(t, 0); // drain the setImmediate chain (master-plan end → S1 → finish)
 
     assert.deepEqual(calls.prompts, [MASTER_PLAN_PROMPT, STEP_PROMPT], 'master-plan once, then the step');
     assert.equal(done && done.state, 'done', 'finished the project');
   } finally { restore(); }
 });
 
-test('master-plan leaves pointer unchanged → finishes, does NOT run master-plan twice', (t) => {
+test('master-plan leaves pointer unchanged → finishes, does NOT run master-plan twice', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('PLAN COMPLETE');
   const { calls, restore } = fakeScripted(p.path, () => null); // nothing changes the pointer
@@ -69,15 +69,15 @@ test('master-plan leaves pointer unchanged → finishes, does NOT run master-pla
     let done = null;
     r.on('done', (d) => { done = d; });
 
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
 
     assert.deepEqual(calls.prompts, [MASTER_PLAN_PROMPT], 'exactly one master-plan run, no loop');
     assert.equal(done && done.state, 'done', 'finished rather than re-running');
   } finally { restore(); }
 });
 
-test('errored PLAN COMPLETE close-out → retries then needs-you, never "done" (P09-S03)', (t) => {
+test('errored PLAN COMPLETE close-out → retries then needs-you, never "done" (P09-S03)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('PLAN COMPLETE');
   // Every master-plan turn errors; the pointer never advances → it must land on needs-you.
@@ -101,8 +101,8 @@ test('errored PLAN COMPLETE close-out → retries then needs-you, never "done" (
     r.on('done', (d) => { done = d; });
     r.on('status', (s) => states.push(s.state));
 
-    r.start();
-    t.mock.timers.tick(1000); // drain the backoff retries
+    r.start(); await flush();
+    await tick(t, 1000); // drain the backoff retries
 
     assert.equal(done, null, 'never emits done for an errored close-out');
     assert.equal(calls.start, 2, 'initial master-plan run + exactly one retry');
@@ -111,14 +111,14 @@ test('errored PLAN COMPLETE close-out → retries then needs-you, never "done" (
   } finally { for (const k of Object.keys(orig)) session[k] = orig[k]; }
 });
 
-test('NEXT: none finishes directly — no master-plan session started', (t) => {
+test('NEXT: none finishes directly — no master-plan session started', async (t) => {
   const p = tempProject('none');
   const { calls, restore } = fakeScripted(p.path, () => null);
   try {
     const r = new Runner(p);
     let done = null;
     r.on('done', (d) => { done = d; });
-    r.start();
+    r.start(); await flush();
     assert.equal(calls.start, 0, 'no session for a terminal "none"');
     assert.equal(done && done.state, 'done', 'finished');
   } finally { restore(); }

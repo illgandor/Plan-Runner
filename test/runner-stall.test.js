@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
@@ -34,7 +34,7 @@ function fakeLiveTurn() {
   return { calls, cap, restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
-test('silence past the threshold emits exactly one stall; new activity re-arms for the next window', (t) => {
+test('silence past the threshold emits exactly one stall; new activity re-arms for the next window', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const f = fakeLiveTurn();
@@ -44,18 +44,18 @@ test('silence past the threshold emits exactly one stall; new activity re-arms f
     const stalls = [];
     r.on('stall', (s) => stalls.push(s));
 
-    r.start(); // runs S1 → turn goes live, first message arms the watchdog
+    r.start(); await flush(); // runs S1 → turn goes live, first message arms the watchdog
     assert.equal(r._turnLive, true, 'turn is live');
 
-    t.mock.timers.tick(1000); // full window of silence
+    await tick(t, 1000); // full window of silence
     assert.equal(stalls.length, 1, 'exactly one stall after the threshold');
     assert.deepEqual(stalls[0], { step: 'S1', seconds: 1 });
 
-    t.mock.timers.tick(5000); // more silence, but not re-armed → no repeat
+    await tick(t, 5000); // more silence, but not re-armed → no repeat
     assert.equal(stalls.length, 1, 'does not re-fire without new activity');
 
     f.cap.send('session:message', { msg: { type: 'assistant' } }); // new activity re-arms
-    t.mock.timers.tick(1000);
+    await tick(t, 1000);
     assert.equal(stalls.length, 2, 'a fresh silent window notifies again');
 
     // Notify-only (D-030): the turn was never interrupted or torn down.
@@ -65,7 +65,7 @@ test('silence past the threshold emits exactly one stall; new activity re-arms f
   } finally { f.restore(); }
 });
 
-test('activity before the threshold resets the timer — no premature stall', (t) => {
+test('activity before the threshold resets the timer — no premature stall', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const f = fakeLiveTurn();
@@ -75,15 +75,15 @@ test('activity before the threshold resets the timer — no premature stall', (t
     const stalls = [];
     r.on('stall', (s) => stalls.push(s));
 
-    r.start();
-    t.mock.timers.tick(900);                                        // almost there…
+    r.start(); await flush();
+    await tick(t, 900);                                        // almost there…
     f.cap.send('session:message', { msg: { type: 'assistant' } }); // …activity resets it
-    t.mock.timers.tick(900);                                        // 900 since reset < 1000
+    await tick(t, 900);                                        // 900 since reset < 1000
     assert.equal(stalls.length, 0, 'steady activity never trips the watchdog');
   } finally { f.restore(); }
 });
 
-test('stallMs 0 (default) disables the watchdog entirely', (t) => {
+test('stallMs 0 (default) disables the watchdog entirely', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const f = fakeLiveTurn();
@@ -91,13 +91,13 @@ test('stallMs 0 (default) disables the watchdog entirely', (t) => {
     const r = new Runner(p); // stallMs defaults to 0
     const stalls = [];
     r.on('stall', (s) => stalls.push(s));
-    r.start();
-    t.mock.timers.tick(3_600_000);
+    r.start(); await flush();
+    await tick(t, 3_600_000);
     assert.equal(stalls.length, 0, '0 = off: no stall ever fires');
   } finally { f.restore(); }
 });
 
-test('turn end clears the watchdog — a completed turn never stalls', (t) => {
+test('turn end clears the watchdog — a completed turn never stalls', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const f = fakeLiveTurn();
@@ -107,10 +107,10 @@ test('turn end clears the watchdog — a completed turn never stalls', (t) => {
     const stalls = [];
     r.on('stall', (s) => stalls.push(s));
 
-    r.start();
+    r.start(); await flush();
     f.cap.send('session:message', { msg: { type: 'result' } }); // turn ends (pointer unchanged → needs-you)
     assert.equal(r._turnLive, false, 'turn ended');
-    t.mock.timers.tick(5000);
+    await tick(t, 5000);
     assert.equal(stalls.length, 0, 'no stall after the turn ended');
   } finally { f.restore(); }
 });

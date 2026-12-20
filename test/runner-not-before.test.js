@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, splitNotBefore } = require('../src/runner');
+const { Runner, splitNotBefore, flush, tick } = require('./helpers/async-runner');
 const { STEP_PROMPT } = require('../src/constants');
 
 const T0 = Date.parse('2026-12-01T12:00:00.000Z');
@@ -43,13 +43,13 @@ function harness(t, suffix) {
   r.claims = { take: (_c, me) => { takes.push(me.step); return { verdict: 'taken' }; }, release() {}, holder() {} };
   r.on('status', (s) => statuses.push(s));
   // Advance the wall clock and the timers together.
-  const pass = (ms) => { r.clock += ms; t.mock.timers.tick(ms); };
+  const pass = async (ms) => { r.clock += ms; await tick(t, ms); };
   return { r, starts, takes, statuses, pass };
 }
 
 const holdText = (at, raw) => `P05-S03 holds until ${new Date(at).toLocaleString()} (not before ${raw})`;
 
-test('splitNotBefore: bare, well-formed, malformed, impossible dates', () => {
+test('splitNotBefore: bare, well-formed, malformed, impossible dates', async () => {
   assert.deepEqual(splitNotBefore(BARE), { pointer: BARE, at: null, raw: null });
   assert.deepEqual(splitNotBefore(`${BARE} · not before 2026-12-01T13:00Z`),
     { pointer: BARE, at: T0 + H, raw: '2026-12-01T13:00Z' });
@@ -59,9 +59,9 @@ test('splitNotBefore: bare, well-formed, malformed, impossible dates', () => {
   assert.equal(splitNotBefore(null).pointer, null);
 });
 
-test('a future time holds: no session, no claim, no attempt record, status names the time', (t) => {
+test('a future time holds: no session, no claim, no attempt record, status names the time', async (t) => {
   const h = harness(t, ' · not before 2026-12-01T13:00Z');
-  h.r.start();
+  h.r.start(); await flush();
   assert.equal(h.starts.length, 0);
   assert.equal(h.takes.length, 0, 'no claim');
   assert.equal(h.r.ledger.length, 0, 'no step-attempt record');
@@ -69,12 +69,12 @@ test('a future time holds: no session, no claim, no attempt record, status names
   assert.deepEqual(h.statuses.at(-1), { state: 'running', step: BARE, detail: holdText(T0 + H, '2026-12-01T13:00Z') });
 });
 
-test('the time reached → the step runs on the bare pointer, and its ledger stepId has no suffix', (t) => {
+test('the time reached → the step runs on the bare pointer, and its ledger stepId has no suffix', async (t) => {
   const h = harness(t, ' · not before 2026-12-01T13:00Z');
-  h.r.start();
-  h.pass(H - 1);
+  h.r.start(); await flush();
+  await h.pass(H - 1);
   assert.equal(h.starts.length, 0, 'a minute early is still early');
-  h.pass(1);
+  await h.pass(1);
   assert.deepEqual(h.starts, [STEP_PROMPT]);
   assert.deepEqual(h.takes, ['P05-S03']);
   assert.equal(h.r.ledger[0].kind, 'step-attempt');
@@ -82,38 +82,38 @@ test('the time reached → the step runs on the bare pointer, and its ledger ste
   assert.equal(h.r.currentStep, BARE);
 });
 
-test('a hold longer than a day re-arms in chunks, then runs', (t) => {
+test('a hold longer than a day re-arms in chunks, then runs', async (t) => {
   const h = harness(t, ' · not before 2026-12-02T18:00Z'); // 30 h away
-  h.r.start();
-  h.pass(24 * H);
+  h.r.start(); await flush();
+  await h.pass(24 * H);
   assert.equal(h.starts.length, 0);
   assert.equal(h.statuses.at(-1).detail, holdText(T0 + 30 * H, '2026-12-02T18:00Z'), 'held again after one chunk');
-  h.pass(6 * H);
+  await h.pass(6 * H);
   assert.equal(h.starts.length, 1);
 });
 
-test('a past time runs at once, with no note', (t) => {
+test('a past time runs at once, with no note', async (t) => {
   const h = harness(t, ' · not before 2026-12-01T11:00Z');
-  h.r.start();
+  h.r.start(); await flush();
   assert.deepEqual(h.starts, [STEP_PROMPT]);
   assert.equal(h.r.ledger[0].stepId, BARE);
   assert.equal(h.statuses.at(-1).detail, `Running ${BARE}`);
 });
 
-test('a malformed time runs at once and the status says it was unreadable', (t) => {
+test('a malformed time runs at once and the status says it was unreadable', async (t) => {
   const h = harness(t, ' · not before next tuesday');
-  h.r.start();
+  h.r.start(); await flush();
   assert.deepEqual(h.starts, [STEP_PROMPT]);
   assert.equal(h.r.ledger[0].stepId, BARE);
   assert.equal(h.statuses.at(-1).detail, `Running ${BARE} · "not before next tuesday" unreadable — running now`);
 });
 
-test('Stop cancels the hold: the time passing starts nothing', (t) => {
+test('Stop cancels the hold: the time passing starts nothing', async (t) => {
   const h = harness(t, ' · not before 2026-12-01T13:00Z');
-  h.r.start();
+  h.r.start(); await flush();
   h.r.stop();
   assert.equal(h.r.running, false);
-  h.pass(2 * H);
+  await h.pass(2 * H);
   assert.equal(h.starts.length, 0);
   assert.equal(h.r.ledger.length, 0);
 });

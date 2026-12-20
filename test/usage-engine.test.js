@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const { UsageService, fetcherFor, defaultFetch, usageFor, stopUsage } = require('../src/usage');
 const { codexFetch } = require('../src/codex-usage');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 const never = () => new Promise(() => {}); // a fetch that never resolves — no poll, no timers
 
@@ -39,7 +39,7 @@ function tempProject(step, engine) {
   return { id: dir, path: dir, name: 'tmp', engine, model: '(default)', effort: '(default)', mode: 'auto' };
 }
 
-test('the fetcher is selected by engine — and Claude still gets the identical one', () => {
+test('the fetcher is selected by engine — and Claude still gets the identical one', async () => {
   assert.strictEqual(fetcherFor('claude'), defaultFetch, 'Claude polls /usage exactly as before');
   assert.strictEqual(fetcherFor(undefined), defaultFetch, 'unset engine is Claude, never Codex');
   assert.strictEqual(fetcherFor('codex'), codexFetch, 'Codex reads its rollout file');
@@ -72,7 +72,7 @@ test('a machine that has never run Codex reads unknown, never 0%', async () => {
 
 // P30-S03: usage is account-wide — one service per engine, shared by every runner of it. The old
 // setEngine() swap is gone: an instance never changes engine, so readings can never cross accounts.
-test('two runners on the same engine share one UsageService; the engines never share one', () => {
+test('two runners on the same engine share one UsageService; the engines never share one', async () => {
   stopUsage();
   try {
     const a = new Runner(tempProject('P30-S03', 'claude'), { usageGate: usageFor('claude') });
@@ -87,7 +87,7 @@ test('two runners on the same engine share one UsageService; the engines never s
   } finally { stopUsage(); }
 });
 
-test('a Codex runner never reads the Claude gate', () => {
+test('a Codex runner never reads the Claude gate', async () => {
   stopUsage();
   try {
     const claude = usageFor('claude', { threshold: 90 });
@@ -104,7 +104,7 @@ test('a Codex runner never reads the Claude gate', () => {
 
 // The engine is tracked by NAME, not inferred from whichever function is installed — otherwise a
 // no-op switch would silently overwrite an injected fetcher with the production one.
-test('the constructor selects the source too, and `fetch` still overrides it', () => {
+test('the constructor selects the source too, and `fetch` still overrides it', async () => {
   assert.strictEqual(new UsageService({ engine: 'codex' }).fetch, codexFetch);
   assert.strictEqual(new UsageService().fetch, defaultFetch, 'no engine given is Claude');
   const stub = () => Promise.resolve({});
@@ -130,7 +130,7 @@ test('the pause gate now applies to a Codex run, and the reset clock releases it
     'a window whose reset time has passed is not over, whatever the stale percentage says');
 });
 
-test('the Runner no longer excludes Codex from the usage gate', () => {
+test('the Runner no longer excludes Codex from the usage gate', async () => {
   const gate = { over: true, isOverThreshold() { return this.over; },
     describe() { return 'session usage 95% ≥ 90%'; } };
   for (const engine of ['codex', 'claude']) {
@@ -140,7 +140,7 @@ test('the Runner no longer excludes Codex from the usage gate', () => {
     const paused = [];
     r.on('paused', (d) => paused.push(d.reason));
     r.running = true;
-    r._runNext();                               // the proactive between-steps gate
+    r._runNext(); await flush();                               // the proactive between-steps gate
     assert.strictEqual(r.paused, true, `${engine} waits instead of starting the step`);
     assert.match(paused[0], /session usage 95% ≥ 90%/, 'and the panel is told which limit');
     gate.over = false; r.onUsageUpdate();       // released → the step is free to start
@@ -155,7 +155,7 @@ test('the Runner no longer excludes Codex from the usage gate', () => {
 // author-origin, so it outranks the UA's [hidden]{display:none} and the row renders anyway.
 // The repo has no webview DOM harness, so this asserts the CSS escape hatch statically: delete
 // that rule and Codex silently grows a stale third bar again.
-test('a hidden .gauge row is actually hidden — author display:flex cannot outrank it', () => {
+test('a hidden .gauge row is actually hidden — author display:flex cannot outrank it', async () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'webview', 'chat.css'), 'utf8');
   assert.match(css, /\.meter\s+\.gauge\[hidden\]\s*\{[^}]*display:\s*none/,
     'chat.css must re-assert display:none for [hidden] gauge rows');

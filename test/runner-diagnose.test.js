@@ -9,7 +9,7 @@ const { stuckSignal, STUCK_REPEATS } = require('../src/runner');
 const attempt = (stepId, head) => ({ kind: 'step-attempt', stepId, head });
 const gateFail = (stepId, gate) => ({ kind: 'gate-fail', stepId, gate });
 
-test('the same focused gate failing twice is its own reason', () => {
+test('the same focused gate failing twice is its own reason', async () => {
   const recs = [gateFail('S1', 'unit'), gateFail('S1', 'build'), gateFail('S1', 'unit')];
   assert.equal(stuckSignal(recs, 'S1').reason, 'gate-failed-twice');
   assert.match(stuckSignal(recs, 'S1').detail, /unit/);
@@ -19,7 +19,7 @@ test('the same focused gate failing twice is its own reason', () => {
   assert.equal(stuckSignal([gateFail('S2', 'unit'), gateFail('S2', 'unit')], 'S1'), null);
 });
 
-test('a third start of the same step is its own reason', () => {
+test('a third start of the same step is its own reason', async () => {
   const two = [attempt('S1', 'aaa'), attempt('S1', 'aaa')];
   assert.equal(stuckSignal(two, 'S1'), null, 'a retry is normal; two starts is under the budget');
   const three = [...two, attempt('S1', 'aaa')];
@@ -28,7 +28,7 @@ test('a third start of the same step is its own reason', () => {
 });
 
 // P28-S04 — §Stuck count: only back-to-back starts count toward restart-loop.
-test('starts separated by other steps\' work are not a restart loop (Prep App\'s shape)', () => {
+test('starts separated by other steps\' work are not a restart loop (Prep App\'s shape)', async () => {
   const done = (stepId) => ({ stepId, outcome: 'done' });
   const recs = [
     attempt('S1', 'aaa'), attempt('S2', 'aaa'), done('S2'),
@@ -39,7 +39,7 @@ test('starts separated by other steps\' work are not a restart loop (Prep App\'s
   assert.equal(stuckSignal(recs, 'S1'), null, 'four parked-and-resumed starts are not stuck');
 });
 
-test('four starts in a row after another step still read as restart-loop', () => {
+test('four starts in a row after another step still read as restart-loop', async () => {
   const recs = [attempt('S2', 'aaa'), { stepId: 'S2', outcome: 'done' },
     attempt('S1', 'bbb'), attempt('S1', 'bbb'), attempt('S1', 'bbb'), attempt('S1', 'bbb')];
   const sig = stuckSignal(recs, 'S1');
@@ -47,7 +47,7 @@ test('four starts in a row after another step still read as restart-loop', () =>
   assert.match(sig.detail, /4×/, 'the count is of the back-to-back run only');
 });
 
-test('committing for a step then rolling back is its own reason', () => {
+test('committing for a step then rolling back is its own reason', async () => {
   // HEAD left aaa for bbb (the step committed), then came back to aaa — that work is gone.
   const recs = [attempt('S1', 'aaa'), attempt('S1', 'bbb'), attempt('S1', 'aaa')];
   const sig = stuckSignal(recs, 'S1');
@@ -57,7 +57,7 @@ test('committing for a step then rolling back is its own reason', () => {
   assert.equal(stuckSignal([attempt('S1', 'aaa'), attempt('S1', 'bbb')], 'S1'), null);
 });
 
-test('the three reasons are distinct', () => {
+test('the three reasons are distinct', async () => {
   const reasons = [
     stuckSignal([gateFail('S1', 'unit'), gateFail('S1', 'unit')], 'S1').reason,
     stuckSignal([attempt('S1', 'aaa'), attempt('S1', 'aaa'), attempt('S1', 'aaa')], 'S1').reason,
@@ -66,7 +66,7 @@ test('the three reasons are distinct', () => {
   assert.equal(new Set(reasons).size, 3);
 });
 
-test('absent, empty and malformed ledger data are "not stuck", and throw nothing', () => {
+test('absent, empty and malformed ledger data are "not stuck", and throw nothing', async () => {
   for (const bad of [undefined, null, [], 'not an array', 42, {}, [null], [undefined], ['line'],
     [{ }], [{ kind: 'step-attempt' }], [{ kind: 'gate-fail', stepId: 'S1' }],
     [{ kind: 'usage-event', stepId: 'S1' }], [{ stepId: 'S1', outcome: 'done' }]]) {
@@ -76,7 +76,7 @@ test('absent, empty and malformed ledger data are "not stuck", and throw nothing
   assert.equal(stuckSignal([attempt('S1', 'aaa')], undefined), null);
 });
 
-test('the threshold is one named constant that both counting triggers read', () => {
+test('the threshold is one named constant that both counting triggers read', async () => {
   assert.equal(typeof STUCK_REPEATS, 'number');
   const gates = Array.from({ length: STUCK_REPEATS }, () => gateFail('S1', 'unit'));
   assert.equal(stuckSignal(gates.slice(0, -1), 'S1'), null, 'one under the threshold: not stuck');
@@ -93,7 +93,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const session = require('../src/session');
-const { Runner, appendLedger, openDiagnostic, DIAGNOSIS_SECTIONS } = require('../src/runner');
+const { Runner, appendLedger, openDiagnostic, DIAGNOSIS_SECTIONS, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-diag-'));
@@ -121,7 +121,7 @@ function runner(p, head = 'aaa1111') {
   return r;
 }
 
-test('an unfired signal leaves the state exactly as it is today', (t) => {
+test('an unfired signal leaves the state exactly as it is today', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = fakeSession(p.path, 'none');
@@ -129,14 +129,14 @@ test('an unfired signal leaves the state exactly as it is today', (t) => {
     const r = runner(p);
     const states = [];
     r.on('status', (s) => states.push(s.state));
-    r.start(); t.mock.timers.tick(0);
+    r.start(); await tick(t, 0); await flush();
     assert.ok(states.includes('running'), 'a first attempt still reads as running');
     assert.ok(!states.includes('diagnosing'), 'nothing to be stuck about yet');
     assert.equal(fs.existsSync(path.join(p.path, '.plan-runner', 'diagnostics')), false);
   } finally { restore(); }
 });
 
-test('a fired signal emits diagnosing and opens the artifact', (t) => {
+test('a fired signal emits diagnosing and opens the artifact', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   // two prior starts on disk; this run's own attempt is the third → restart-loop
@@ -147,7 +147,7 @@ test('a fired signal emits diagnosing and opens the artifact', (t) => {
     const r = runner(p, 'ccc3333');
     const states = [];
     r.on('status', (s) => states.push(s.state));
-    r.start(); t.mock.timers.tick(0);
+    r.start(); await tick(t, 0); await flush();
 
     assert.ok(states.includes('diagnosing'), 'the stuck step announces the method change');
     assert.ok(!states.includes('running'), 'and never as a plain running step');
@@ -164,7 +164,7 @@ test('a fired signal emits diagnosing and opens the artifact', (t) => {
   } finally { restore(); }
 });
 
-test('a failed artifact write is swallowed — the step still runs and the loop still finishes', (t) => {
+test('a failed artifact write is swallowed — the step still runs and the loop still finishes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   appendLedger(p.path, { kind: 'step-attempt', stepId: 'S1', head: 'aaa1111' });
@@ -176,13 +176,13 @@ test('a failed artifact write is swallowed — the step still runs and the loop 
     const r = runner(p, 'ccc3333');
     let done = null;
     r.on('done', (d) => { done = d; });
-    assert.doesNotThrow(() => { r.start(); t.mock.timers.tick(0); });
+    await assert.doesNotReject(async () => { r.start(); await tick(t, 0); });
     assert.ok(done, 'the run reached its end despite the failed write');
   } finally { restore(); }
   assert.equal(openDiagnostic(p.path, { stepId: 'S1', reason: 'x' }), null, 'and it reports null, not a throw');
 });
 
-test('the panel renders diagnosing as its own state, not as running', () => {
+test('the panel renders diagnosing as its own state, not as running', async () => {
   const js = fs.readFileSync(require.resolve('../src/webview/chat.js'), 'utf8');
   const css = fs.readFileSync(require.resolve('../src/webview/chat.css'), 'utf8');
   assert.match(js, /d\.state === 'diagnosing' \? ' diagnosing'/, 'its own status class');
@@ -191,7 +191,7 @@ test('the panel renders diagnosing as its own state, not as running', () => {
     'still counted as a LIVE run, so Stop/Pause stay visible');
 });
 
-test('the runner calls stuckSignal exactly once — its definition plus the one wired call site', () => {
+test('the runner calls stuckSignal exactly once — its definition plus the one wired call site', async () => {
   const src = fs.readFileSync(require.resolve('../src/runner.js'), 'utf8');
   assert.equal((src.match(/stuckSignal\(/g) || []).length, 2, 'definition + _diagnose, no third caller');
   assert.match(src, /_diagnose\(stepId\)/);

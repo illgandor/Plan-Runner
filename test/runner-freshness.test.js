@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, gitState } = require('../src/runner');
+const { Runner, gitState, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-fresh-'));
@@ -29,7 +29,7 @@ function fakeSession() {
   return { calls, restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
-test('behind the remote: refuses to start, names the fix, runs no step', () => {
+test('behind the remote: refuses to start, names the fix, runs no step', async () => {
   const project = tempProject('P01-S01');
   const f = fakeSession();
   try {
@@ -37,7 +37,7 @@ test('behind the remote: refuses to start, names the fix, runs no step', () => {
     r.gitCheck = () => ({ clean: true, pushed: true, behind: true });
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(f.calls.start, 0, 'no step may start on a stale checkout');
     const idle = seen.find((d) => d.state === 'idle');
     assert.ok(idle, `expected an idle finish, got ${JSON.stringify(seen)}`);
@@ -48,7 +48,7 @@ test('behind the remote: refuses to start, names the fix, runs no step', () => {
 // P14-S05: behind AND unpushed is a DIVERGED branch — `git pull --ff-only` refuses on one, so the
 // advice must name the divergence and the choice (rebase or merge) instead of handing over a
 // command that cannot succeed. What the guard BLOCKS is unchanged; only what it says.
-test('behind and diverged: names the divergence, never advises --ff-only, runs no step', () => {
+test('behind and diverged: names the divergence, never advises --ff-only, runs no step', async () => {
   const project = tempProject('P01-S01');
   const f = fakeSession();
   try {
@@ -56,7 +56,7 @@ test('behind and diverged: names the divergence, never advises --ff-only, runs n
     r.gitCheck = () => ({ clean: true, pushed: false, behind: true });
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(f.calls.start, 0, 'a diverged checkout must still be blocked');
     const idle = seen.find((d) => d.state === 'idle');
     assert.ok(idle, `expected an idle finish, got ${JSON.stringify(seen)}`);
@@ -67,18 +67,18 @@ test('behind and diverged: names the divergence, never advises --ff-only, runs n
   } finally { f.restore(); }
 });
 
-test('up to date: the step runs normally', () => {
+test('up to date: the step runs normally', async () => {
   const project = tempProject('P01-S01');
   const f = fakeSession();
   try {
     const r = new Runner(project);
     r.gitCheck = () => ({ clean: true, pushed: true, behind: false });
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(f.calls.start, 1, 'a fresh checkout must not be blocked');
   } finally { f.restore(); }
 });
 
-test('the guard is checked BEFORE the pointer is read (a stale clone has a stale NEXT)', () => {
+test('the guard is checked BEFORE the pointer is read (a stale clone has a stale NEXT)', async () => {
   const project = tempProject('P01-S01');
   fs.rmSync(path.join(project.path, 'PROGRESS.md')); // would be an "error" finish if read first
   const f = fakeSession();
@@ -87,19 +87,19 @@ test('the guard is checked BEFORE the pointer is read (a stale clone has a stale
     r.gitCheck = () => ({ clean: true, pushed: true, behind: true });
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.ok(seen.some((d) => d.state === 'idle' && /Behind the remote/.test(d.detail)),
       'behind must win over the missing-pointer error');
   } finally { f.restore(); }
 });
 
-test('gitState on a non-git dir never blocks (behind:false, no throw)', () => {
+test('gitState on a non-git dir never blocks (behind:false, no throw)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-nogit-'));
-  const s = gitState(dir, { fetch: false });
+  const s = await gitState(dir, { fetch: false });
   assert.deepStrictEqual(s, { clean: true, pushed: true, behind: false });
 });
 
-test('gitState on a real repo with no upstream reports behind:false', () => {
+test('gitState on a real repo with no upstream reports behind:false', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-solo-'));
   const { execFileSync } = require('child_process');
   const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' });
@@ -109,7 +109,7 @@ test('gitState on a real repo with no upstream reports behind:false', () => {
   fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
   git('add', '-A');
   git('commit', '-qm', 'init');
-  const s = gitState(dir, { fetch: false }); // no remote → the solo case must be free
+  const s = await gitState(dir, { fetch: false }); // no remote → the solo case must be free
   assert.strictEqual(s.behind, false);
   assert.strictEqual(s.clean, true);
   assert.strictEqual(s.pushed, true);
@@ -123,7 +123,7 @@ function lanedProject(step) {
 }
 const okClaims = { take: () => ({ verdict: 'taken' }), release: () => {}, holder: () => null };
 
-test('laned + no upstream: refuses to start, naming git push -u origin <branch>', () => {
+test('laned + no upstream: refuses to start, naming git push -u origin <branch>', async () => {
   const f = fakeSession();
   try {
     const r = new Runner(lanedProject('P01-S01'));
@@ -133,7 +133,7 @@ test('laned + no upstream: refuses to start, naming git push -u origin <branch>'
       upstream: false, branch: 'lane-tyler', behindMain: 0 }; };
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(f.calls.start, 0, 'no step may start with no upstream on a laned project');
     assert.deepStrictEqual(calls[0][1], { laned: true });
     const idle = seen.find((d) => d.state === 'idle');
@@ -142,7 +142,7 @@ test('laned + no upstream: refuses to start, naming git push -u origin <branch>'
   } finally { f.restore(); }
 });
 
-test('laned + behind origin/main: warns once per run and the step starts', () => {
+test('laned + behind origin/main: warns once per run and the step starts', async () => {
   const f = fakeSession();
   try {
     const r = new Runner(lanedProject('P01-S01'));
@@ -151,16 +151,16 @@ test('laned + behind origin/main: warns once per run and the step starts', () =>
       upstream: true, branch: 'lane-tyler', behindMain: 3 });
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.strictEqual(f.calls.start, 1, 'behind main must never block');
-    r._runNext(); // a second step boundary in the same run
+    r._runNext(); await flush(); // a second step boundary in the same run
     const warns = seen.filter((d) => /main has 3 commits this branch doesn't/.test(d.detail || ''));
     assert.strictEqual(warns.length, 1, 'the warning fires once per run');
     assert.match(warns[0].detail, /pull main if the plan or contracts changed/);
   } finally { f.restore(); }
 });
 
-test('solo: gitCheck called exactly as before, no laned checks, step runs', () => {
+test('solo: gitCheck called exactly as before, no laned checks, step runs', async () => {
   const project = tempProject('P01-S01');
   const f = fakeSession();
   try {
@@ -169,14 +169,14 @@ test('solo: gitCheck called exactly as before, no laned checks, step runs', () =
     r.gitCheck = (...a) => { calls.push(a); return { clean: true, pushed: true, behind: false }; };
     const seen = [];
     r.on('status', (d) => seen.push(d));
-    r.start();
+    r.start(); await flush();
     assert.deepStrictEqual(calls, [[project.path]], 'solo makes today\'s one call, no laned option');
     assert.strictEqual(f.calls.start, 1);
     assert.ok(!seen.some((d) => /push -u origin|main has/.test(d.detail || '')));
   } finally { f.restore(); }
 });
 
-test('gitState laned on real repos: no upstream, branch name, commits behind origin/main', () => {
+test('gitState laned on real repos: no upstream, branch name, commits behind origin/main', async () => {
   const { execFileSync } = require('child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-laned-'));
   const run = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString().trim();
@@ -196,7 +196,7 @@ test('gitState laned on real repos: no upstream, branch name, commits behind ori
     run(origin, 'add', '-A');
     run(origin, 'commit', '-qm', n);
   }
-  const s = gitState(clone, { laned: true }); // the one fetch pulls origin/main forward
+  const s = await gitState(clone, { laned: true }); // the one fetch pulls origin/main forward
   assert.strictEqual(s.upstream, false);
   assert.strictEqual(s.branch, 'lane-tyler');
   assert.strictEqual(s.behindMain, 2);

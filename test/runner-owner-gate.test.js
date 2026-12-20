@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 const { STEP_PROMPT } = require('../src/constants');
 
 const HEAD = (gate) => `#### [P05-S03] A step  \`[M]\`  \`[deps: —]\`  \`[owner-gate: ${gate}]\``;
@@ -43,9 +43,9 @@ function harness(t, p) {
   return { r, starts, takes, statuses };
 }
 
-test('an owner-gated untagged step holds: no session, no attempt record, no claim, needs-you', (t) => {
+test('an owner-gated untagged step holds: no session, no attempt record, no claim, needs-you', async (t) => {
   const h = harness(t, tempProject([HEAD('yes')]));
-  h.r.start();
+  h.r.start(); await flush();
   assert.equal(h.starts.length, 0);
   assert.equal(h.r.ledger.length, 0, 'no step-attempt record');
   assert.equal(h.takes.length, 0, 'no claim');
@@ -53,10 +53,10 @@ test('an owner-gated untagged step holds: no session, no attempt record, no clai
   assert.deepEqual(h.statuses.at(-1), { state: 'needs-you', step: 'P05-S03 — A step', detail: HELD });
 });
 
-test('the answer starts ONE session whose prompt ends with the report', (t) => {
+test('the answer starts ONE session whose prompt ends with the report', async (t) => {
   const h = harness(t, tempProject([HEAD('yes')]));
-  h.r.start();
-  h.r.answer('the box booted and the panel showed both lanes');
+  h.r.start(); await flush();
+  h.r.answer('the box booted and the panel showed both lanes'); await flush();
   assert.equal(h.starts.length, 1);
   assert.ok(h.starts[0].startsWith(STEP_PROMPT));
   assert.ok(h.starts[0].endsWith("The owner's report for P05-S03: the box booted and the panel showed both lanes"));
@@ -64,29 +64,29 @@ test('the answer starts ONE session whose prompt ends with the report', (t) => {
   assert.deepEqual(h.r.ledger.map((x) => x.kind), ['step-attempt'], 'the start is the answer');
 });
 
-test('Stop, then Start on the same pointer → held again, still no session', (t) => {
+test('Stop, then Start on the same pointer → held again, still no session', async (t) => {
   const h = harness(t, tempProject([HEAD('yes')]));
-  h.r.start();
+  h.r.start(); await flush();
   h.r.stop();
   assert.equal(h.r.running, false);
-  h.r.start();
+  h.r.start(); await flush();
   assert.equal(h.starts.length, 0);
   assert.equal(h.statuses.at(-1).detail, HELD);
-  h.r.answer('ok');
+  h.r.answer('ok'); await flush();
   assert.equal(h.starts.length, 1, 'the second hold still answers into a step');
 });
 
-test('a not-gated step runs exactly as today', (t) => {
+test('a not-gated step runs exactly as today', async (t) => {
   const h = harness(t, tempProject([HEAD('no')]));
-  h.r.start();
+  h.r.start(); await flush();
   assert.deepEqual(h.starts, [STEP_PROMPT]);
   assert.deepEqual(h.takes, ['P05-S03']);
   assert.equal(h.r.ledger[0].kind, 'step-attempt');
 });
 
-test('a step whose heading is in two plan files runs as today', (t) => {
+test('a step whose heading is in two plan files runs as today', async (t) => {
   const h = harness(t, tempProject([HEAD('yes'), HEAD('yes')]));
-  h.r.start();
+  h.r.start(); await flush();
   assert.deepEqual(h.starts, [STEP_PROMPT]);
   assert.equal(h.r.needsYou, false);
 });

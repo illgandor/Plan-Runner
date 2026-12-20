@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const { UsageService, eventPct, eventResetAt } = require('../src/usage');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 const never = () => new Promise(() => {}); // a fetch that never resolves — no poll, no timers
 
@@ -24,7 +24,7 @@ function mapped(info) {
   return out[0];
 }
 
-test('mapMessage lifts rate_limit_info onto a thin rate-limit message', () => {
+test('mapMessage lifts rate_limit_info onto a thin rate-limit message', async () => {
   assert.deepEqual(mapped({ status: 'allowed_warning', utilization: 0.62, resetsAt: 1754100000,
     rateLimitType: 'five_hour' }),
   { type: 'rate-limit', status: 'allowed_warning', utilization: 0.62, resetsAt: 1754100000,
@@ -34,7 +34,7 @@ test('mapMessage lifts rate_limit_info onto a thin rate-limit message', () => {
     [{ type: 'rate-limit', status: null, utilization: null, resetsAt: null, rateLimitType: null }]);
 });
 
-test('utilization and resetsAt are normalised without being trusted', () => {
+test('utilization and resetsAt are normalised without being trusted', async () => {
   assert.equal(eventPct(0.62), 62);      // fraction form
   assert.equal(eventPct(62), 62);        // percent form
   assert.equal(eventPct(1), 100);        // the <=1 rule's own boundary
@@ -44,7 +44,7 @@ test('utilization and resetsAt are normalised without being trusted', () => {
   for (const bad of [null, undefined, 0, -5, NaN, '1754100000']) assert.equal(eventResetAt(bad), null);
 });
 
-test('events are ingested per meter and source-tagged', () => {
+test('events are ingested per meter and source-tagged', async () => {
   const u = new UsageService({ fetch: never });
   u.session = 40; u.week = 20;
   const s = u.recordEvent(mapped({ status: 'allowed', utilization: 0.44, rateLimitType: 'five_hour' }), 1000);
@@ -61,7 +61,7 @@ test('events are ingested per meter and source-tagged', () => {
   assert.equal(u.events.fable.pct, 90);
 });
 
-test('an unknown rateLimitType is recorded and ignored, never guessed into a meter', () => {
+test('an unknown rateLimitType is recorded and ignored, never guessed into a meter', async () => {
   const u = new UsageService({ fetch: never });
   u.session = 40; u.week = 20; u.fable = 10;
   // `overage` and `seven_day_overage_included` are real SDK values and are NOT per-model windows —
@@ -76,7 +76,7 @@ test('an unknown rateLimitType is recorded and ignored, never guessed into a met
   assert.equal(u.recordEvent(null), null);
 });
 
-test('divergence from the poll is flagged; agreement is not', () => {
+test('divergence from the poll is flagged; agreement is not', async () => {
   const u = new UsageService({ fetch: never });
   u.session = 40;
   assert.equal(u.recordEvent(mapped({ utilization: 0.45, rateLimitType: 'five_hour' })).diverged, false);
@@ -86,7 +86,7 @@ test('divergence from the poll is flagged; agreement is not', () => {
   assert.equal(u.recordEvent(mapped({ utilization: 0.99, rateLimitType: 'five_hour' })).diverged, false);
 });
 
-test('an unknown rateLimitType still cannot move the gate — it belongs to no meter', () => {
+test('an unknown rateLimitType still cannot move the gate — it belongs to no meter', async () => {
   const u = new UsageService({ fetch: never, threshold: 90, weekThreshold: 90, fableThreshold: 90 });
   u.session = 10; u.week = 10; u.fable = 10; u.fableLabel = 'Fable'; u.checked = Date.now();
   const before = u.describe('fable');
@@ -108,7 +108,7 @@ function svc(sessionPct, checked) {
   return u;
 }
 
-test('the event wins in EITHER direction while it is the fresher reading', () => {
+test('the event wins in EITHER direction while it is the fresher reading', async () => {
   const now = Date.now();
   // Mid-run: usage climbs and the poll lags up to a cadence, so the event reads HIGHER. This is
   // the case the event exists for — suppressing it is what makes the gate pause late.
@@ -125,7 +125,7 @@ test('the event wins in EITHER direction while it is the fresher reading', () =>
   assert.equal(stale.isOverThreshold(), false, 'a stale-high poll no longer holds the run');
 });
 
-test('the poll takes the meter back once it overtakes the event by a full cadence', () => {
+test('the poll takes the meter back once it overtakes the event by a full cadence', async () => {
   const now = Date.now();
   const tie = svc(80, now);                       // poll newer, but only just — the event still wins
   tie.recordEvent(mapped({ utilization: 0.95, rateLimitType: 'five_hour' }), now - CADENCE_MS);
@@ -138,7 +138,7 @@ test('the poll takes the meter back once it overtakes the event by a full cadenc
     'so a wrong event — utilization has no documented unit — expires by itself within ~2 polls');
 });
 
-test('a rejected status pauses whatever the percentage says; allowed_warning alone does not', () => {
+test('a rejected status pauses whatever the percentage says; allowed_warning alone does not', async () => {
   const now = Date.now();
   const warn = svc(10, now);
   warn.recordEvent(mapped({ status: 'allowed_warning', utilization: 0.11, rateLimitType: 'five_hour' }), now);
@@ -169,7 +169,7 @@ test('last-good is per source — neither source can blank the other', async () 
   assert.equal(bare.snapshot().session, 40);
 });
 
-test('material disagreement is visible in the panel, and only while it lasts', () => {
+test('material disagreement is visible in the panel, and only while it lasts', async () => {
   const now = Date.now();
   const u = svc(40, now);
   u.recordEvent(mapped({ utilization: 0.62, rateLimitType: 'five_hour' }), now);
@@ -186,7 +186,7 @@ test('material disagreement is visible in the panel, and only while it lasts', (
   assert.equal(f.snapshot().divergence, 'Opus 90% live vs 10% polled');
 });
 
-test('recordEvent emits an update so the panel repaints on the event, not one poll later', () => {
+test('recordEvent emits an update so the panel repaints on the event, not one poll later', async () => {
   const u = svc(40, Date.now());
   const seen = [];
   u.on('update', (s) => seen.push(s.session));
@@ -195,7 +195,7 @@ test('recordEvent emits an update so the panel repaints on the event, not one po
   assert.deepEqual(seen, [62]);
 });
 
-test('the runner writes one ledger line per event, and lets it change nothing', () => {
+test('the runner writes one ledger line per event, and lets it change nothing', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
   fs.writeFileSync(path.join(dir, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: S1\n');
   const u = new UsageService({ fetch: never });

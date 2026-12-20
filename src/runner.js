@@ -14,7 +14,8 @@
 //
 // A generation counter invalidates stale callbacks from a torn-down step.
 const { EventEmitter } = require('events');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -33,30 +34,32 @@ const adaptive = require('./adaptive');
 // `laned` (P26-S02, research 13 §4) adds three answers a two-driver project needs at run start:
 // does the branch have an upstream, its name, and how many commits origin/main has that HEAD
 // lacks (0 when origin/main is absent). Same one fetch; a solo call runs no extra git command.
-function gitState(cwd, { fetch = true, laned = false } = {}) {
-  const git = (args, opts) => execFileSync('git', args,
-    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+// Async (P30-S04): a 20 s fetch on a dead network stalls this project's loop, never the process.
+const execFileP = promisify(execFile);
+async function gitState(cwd, { fetch = true, laned = false } = {}) {
+  const git = async (args, opts) => (await execFileP('git', args,
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts })).stdout.trim();
   try {
-    const clean = git(['status', '--porcelain']) === '';
+    const clean = (await git(['status', '--porcelain'])) === '';
     // Refresh the remote-tracking ref so `behind` reflects the remote NOW, not whenever someone
     // last fetched. Never prompt for credentials (an unattended run must not block on a password
     // dialog) and never hang the extension host on a dead network — a failed fetch just falls
     // through to the last-known upstream ref, which can only make us MISS staleness, never invent it.
     if (fetch) {
       try {
-        git(['fetch', '--quiet'],
+        await git(['fetch', '--quiet'],
           { timeout: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
       } catch { /* offline / no remote / auth needed → don't block the loop */ }
     }
     let pushed = true, behind = false, upstream = true;
     try {
-      pushed = git(['rev-list', '--count', '@{u}..HEAD']) === '0';
-      behind = git(['rev-list', '--count', 'HEAD..@{u}']) !== '0';
+      pushed = (await git(['rev-list', '--count', '@{u}..HEAD'])) === '0';
+      behind = (await git(['rev-list', '--count', 'HEAD..@{u}'])) !== '0';
     } catch { pushed = true; behind = false; upstream = false; } // no upstream → n/a
     if (!laned) return { clean, pushed, behind };
     let behindMain = 0;
-    try { behindMain = Number(git(['rev-list', '--count', 'HEAD..origin/main'])) || 0; } catch { /* no origin/main */ }
-    return { clean, pushed, behind, upstream, branch: git(['rev-parse', '--abbrev-ref', 'HEAD']), behindMain };
+    try { behindMain = Number(await git(['rev-list', '--count', 'HEAD..origin/main'])) || 0; } catch { /* no origin/main */ }
+    return { clean, pushed, behind, upstream, branch: await git(['rev-parse', '--abbrev-ref', 'HEAD']), behindMain };
   } catch { // not a git repo → don't block
     return laned ? { clean: true, pushed: true, behind: false, upstream: true, branch: '', behindMain: 0 }
       : { clean: true, pushed: true, behind: false };
@@ -159,10 +162,10 @@ function stuckSignal(records, stepId) {
 // The commit a step attempt starts from. `commits-reverted` is a comparison of these, so it must be
 // the real HEAD, not a guess. Best-effort: no repo / no commits / no git → null, which stuckSignal
 // reads as "nothing to compare", never as stuck.
-function headSha(cwd) {
+async function headSha(cwd) {
   try {
-    return execFileSync('git', ['rev-parse', '--short', 'HEAD'],
-      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || null;
+    return (await execFileP('git', ['rev-parse', '--short', 'HEAD'],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })).stdout.trim() || null;
   } catch { return null; }
 }
 
@@ -474,7 +477,11 @@ class Runner extends EventEmitter {
     return d || 'account usage at/above threshold';
   }
 
-  _runNext() {
+  // Async since P30-S04 (git and claims are network calls). `gen` is the stale-callback guard every
+  // other async edge uses: a stop/abort during an await bumps it in _finish, so the loop that resumes
+  // after the await must not start anything.
+  async _runNext() {
+    const gen = this._gen;
     if (this.stopRequested) return this._finish('idle', 'Stopped');
     if (this.stepsRun >= MAX_STEPS) return this._finish('idle', 'Hit step cap — restart to continue');
     // Owner ceilings (D-016, default OFF): bound the run by step count or wall-clock, independent of
@@ -493,7 +500,8 @@ class Runner extends EventEmitter {
     // the owner to a command that cannot work. What blocks is unchanged (P14-S05) — only the advice.
     // Laned only (P26-S02, D-118) — a solo project makes exactly today's call and nothing more.
     const laned = isLaned(this.project.path);
-    const fresh = laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path);
+    const fresh = await (laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path));
+    if (gen !== this._gen) return; // stopped while the fetch ran
     if (fresh.behind) {
       return this._finish('idle', 'Behind the remote — someone else pushed work this clone does not have. '
         + (fresh.pushed
@@ -578,7 +586,8 @@ class Runner extends EventEmitter {
     // A usage hold can last days, and claiming first would hold a step nobody is working on;
     // onUsageUpdate re-enters here from the top, so the claim is taken when the hold clears and the
     // freshness guard above is re-run for free.
-    const claim = this._takeClaim(next);
+    const claim = await this._takeClaim(next);
+    if (gen !== this._gen) return; // stopped mid-claim: the claim stays ours, self-reclaim recovers it
     // The three refusals (P18-S03; research 03 §4.3/§4.4/§6, 06 §2.3). Self-reclaim is the third and
     // has already happened inside _takeClaim, silently and by design — so only two reach here.
     //
@@ -592,29 +601,29 @@ class Runner extends EventEmitter {
     if (claim && claim.verdict === 'unreachable')
       this.emit('status', { state: 'running', step: next,
         detail: `Could not reach the remote to claim ${claim.step} — running unclaimed.` });
-    this._runStep(next);
+    return this._runStep(next);
   }
 
   // Claims (P18-S02, §Claims; scoped by P28-S01, §Claim scope, D-125). The roster line is the
   // switch, not the lane: fewer than two drivers named = nobody to collide with, so a solo run pays
   // not one git call, not one packet and no status line. The lane is still the claim's identity.
   // The claim is always the pointer's bare step id, never the titled pointer.
-  _takeClaim(pointer) {
+  async _takeClaim(pointer) {
     this._claim = null;
     const stepId = adaptive.leadingStepId(pointer);
     if (!stepId || !this.project.lane || !this._shared()) return null;
     const me = { step: stepId, driver: this.project.lane, host: os.hostname() };
-    let res = this.claims.take(this.project.path, me);
+    let res = await this.claims.take(this.project.path, me);
     if (res.verdict === 'held') {
       // Only a rejection makes a read worth its 422 ms — and WHO holds it is what splits the stale
       // case in two (§4.3). Same driver AND same host = our own dead run, so reclaim it: automatic,
       // no wait, no ceremony, leased on the sha just observed. Anything else is the other driver's.
-      let h = this.claims.holder(this.project.path, stepId);
+      let h = await this.claims.holder(this.project.path, stepId);
       if (h && h.driver === me.driver && h.host === me.host) {
-        res = this.claims.reclaim(this.project.path, me, h.sha);
+        res = await this.claims.reclaim(this.project.path, me, h.sha);
         // A lost lease means it really did change hands since that read — re-read, so the refusal
         // names whoever holds it now instead of naming us.
-        h = res.verdict === 'held' ? this.claims.holder(this.project.path, stepId) : null;
+        h = res.verdict === 'held' ? await this.claims.holder(this.project.path, stepId) : null;
       }
       res = { ...res, holder: h };
     }
@@ -627,12 +636,12 @@ class Runner extends EventEmitter {
   // may do. Never on abort/stop/_finish either — an aborted step leaves uncommitted local work, and
   // releasing would invite the other driver onto a step whose predecessor's edits are on a dead
   // laptop. Self-reclaim is the recovery path and needs no help.
-  _releaseClaim(pointer) {
+  async _releaseClaim(pointer) {
     const c = this._claim;
     const stepId = adaptive.leadingStepId(pointer);
     this._claim = null;
     if (!c || c.verdict !== 'taken' || c.step !== stepId) return;
-    this.claims.release(this.project.path, stepId);
+    await this.claims.release(this.project.path, stepId);
   }
 
   // Does the board's roster line name two or more drivers? Unreadable reads as solo.
@@ -643,7 +652,7 @@ class Runner extends EventEmitter {
 
   // `report` = the owner's answer to an owner-step hold (§Owner steps); it rides every session of
   // this start, retries included.
-  _runStep(stepId, report = null) {
+  async _runStep(stepId, report = null) {
     this._ownerReport = report ? `\n\nThe owner's report for ${adaptive.leadingStepId(stepId)}: ${report}` : '';
     this.needsYou = false;
     this.paused = false;
@@ -657,7 +666,9 @@ class Runner extends EventEmitter {
     this._ownerWaitMs = 0; this._needsYouAt = null; // …and no owner wait or pause yet (P28-S05)
     this._pausedMs = 0; this._pausedAt = null;
     this._lastResult = null;
-    const sig = this._diagnose(stepId);
+    const gen = this._gen;
+    const sig = await this._diagnose(stepId);
+    if (gen !== this._gen) return; // stopped while HEAD was read
     if (sig) this._stepUp(stepId, 'stuck'); // trigger 3: once, before the session starts
     this.emit('status', sig
       ? { state: 'diagnosing', step: stepId, detail: `${stepId} looks stuck (${sig.reason}) — ${sig.detail}` }
@@ -673,8 +684,8 @@ class Runner extends EventEmitter {
   // then ask the ledger whether the step is stuck; on a fired signal, open the artifact. This only
   // changes what the next session is told: nothing here interrupts, restarts or aborts the step,
   // and both writes are best-effort, so a full disk still runs the step.
-  _diagnose(stepId) {
-    const head = this.headSha(this.project.path);
+  async _diagnose(stepId) {
+    const head = await this.headSha(this.project.path);
     const at = new Date(this.now()).toISOString();
     this.appendLedger(this.project.path, { kind: 'step-attempt', stepId, head, at });
     const sig = stuckSignal(this.readLedger(this.project.path), stepId);
@@ -980,16 +991,17 @@ ${this._lastText}`);
     this._finalizeTimer = setTimeout(() => this._advance(stepId, gen), this._finalizeWindowMs);
   }
   // Quiet window elapsed (or disabled): teardown for a fresh context, then run the next step.
-  _advance(stepId, gen) {
+  async _advance(stepId, gen) {
     if (gen !== this._gen) return; // torn down / stopped mid-window
-    this.finalizing = false;
+    this.finalizing = false; // first, as before P30-S04: a late message must not re-arm a second _advance
     // Handoff guard: never advance past a step whose work isn't committed + pushed. The
     // session is kept ALIVE so you (or a reply) can tell it to finish close-out, after which
     // the turn ends, the pointer is still advanced, and we settle → re-check → advance.
     // fetch:false — `clean` and `pushed` are both LOCAL questions, and gitState's fetch is a
-    // synchronous network call that would freeze the extension host for up to 20s at every step
-    // boundary for nothing. Staleness is checked in _runNext, where it actually matters.
-    const g = this.gitCheck(this.project.path, { fetch: false });
+    // network call that would cost up to 20s at every step boundary for nothing. Staleness is
+    // checked in _runNext, where it actually matters. After each await, a bumped gen = aborted.
+    const g = await this.gitCheck(this.project.path, { fetch: false });
+    if (gen !== this._gen) return;
     if (!g.clean || !g.pushed) {
       this.needsYou = true;
       const why = !g.clean ? 'uncommitted changes — the step never committed its work'
@@ -1000,7 +1012,8 @@ ${this._lastText}`);
     }
     // The guard above is free evidence that the step's work is committed AND pushed — exactly
     // §Claims' "release only after the close-out push". No new git call decides when.
-    this._releaseClaim(stepId);
+    await this._releaseClaim(stepId);
+    if (gen !== this._gen) return;
     this.stepsRun++;
     const after = splitNotBefore(readPointer(this.project.path, this.project.lane)).pointer;
     this._provider.stop(this.id); // teardown -> guarantees a fresh context next step

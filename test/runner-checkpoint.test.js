@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const codex = require('../src/codex');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 const { CHECKPOINT_PROMPT, NUDGE_PROMPT } = require('../src/adaptive');
 const { STEP_PROMPT } = require('../src/constants');
 
@@ -73,14 +73,14 @@ const advance = (p) => fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## �
 
 for (const engine of ['claude', 'codex']) {
   for (const [label, tags] of [['tagged', SONNET], ['untagged', '']]) {
-    test(`${label} (${engine}): a CHECKPOINT: line → a FRESH session, same step and tier, checkpoint record only`, (t) => {
+    test(`${label} (${engine}): a CHECKPOINT: line → a FRESH session, same step and tier, checkpoint record only`, async (t) => {
       t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
       const s = stubProviders();
       try {
         const p = tempProject(engine, tags);
         const r = runner(p);
-        r.start();
-        s.push(...end(engine, CP));
+        r.start(); await flush();
+        s.push(...end(engine, CP)); await flush();
         const st = starts(s.calls);
         assert.equal(st.length, 2);
         assert.ok(st[0].prompt.startsWith(STEP_PROMPT));
@@ -97,7 +97,7 @@ for (const engine of ['claude', 'codex']) {
         // The fresh window finishes the step: one done row, startedAt the ORIGINAL start.
         const startedAt = r._stepStartedAtMs;
         advance(p);
-        s.push({ type: 'result', text: '' });
+        s.push({ type: 'result', text: '' }); await flush();
         const done = r.ledger.filter((x) => x.outcome === 'done');
         assert.equal(done.length, 1);
         assert.equal(done[0].startedAt, new Date(startedAt).toISOString());
@@ -107,16 +107,16 @@ for (const engine of ['claude', 'codex']) {
   }
 }
 
-test('ten checkpoints restart; the eleventh waits on the owner with the §Checkpoint text', (t) => {
+test('ten checkpoints restart; the eleventh waits on the owner with the §Checkpoint text', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubProviders();
   try {
     const r = runner(tempProject('claude', SONNET));
-    r.start();
-    for (let i = 0; i < 10; i++) s.push(...end('claude', CP));
+    r.start(); await flush();
+    for (let i = 0; i < 10; i++) s.push(...end('claude', CP)); await flush();
     assert.equal(starts(s.calls).length, 11);
     assert.equal(r.needsYou, false);
-    s.push(...end('claude', CP));
+    s.push(...end('claude', CP)); await flush();
     assert.equal(starts(s.calls).length, 11, 'no twelfth session');
     assert.equal(kinds(r, 'checkpoint').length, 10);
     assert.equal(r.needsYou, true);
@@ -125,49 +125,49 @@ test('ten checkpoints restart; the eleventh waits on the owner with the §Checkp
   } finally { s.restore(); t.mock.timers.reset(); }
 });
 
-test('background tasks live → waits first; the hand-back turn\'s CHECKPOINT: line then restarts', (t) => {
+test('background tasks live → waits first; the hand-back turn\'s CHECKPOINT: line then restarts', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubProviders();
   try {
     const r = runner(tempProject('claude', SONNET));
-    r.start();
-    s.push({ type: 'background-tasks', taskIds: ['k1'] }, ...end('claude', CP));
+    r.start(); await flush();
+    s.push({ type: 'background-tasks', taskIds: ['k1'] }, ...end('claude', CP)); await flush();
     assert.equal(starts(s.calls).length, 1, 'still the first session');
     assert.equal(kinds(r, 'checkpoint').length, 0);
     assert.ok(r.statuses.at(-1).detail.includes('waiting on 1 background agent'));
-    s.push({ type: 'background-tasks', taskIds: [] }, ...end('claude', CP));
+    s.push({ type: 'background-tasks', taskIds: [] }, ...end('claude', CP)); await flush();
     assert.equal(starts(s.calls).length, 2);
     assert.equal(starts(s.calls)[1].prompt, CHECKPOINT_PROMPT);
     assert.equal(kinds(r, 'checkpoint').length, 1);
   } finally { s.restore(); t.mock.timers.reset(); }
 });
 
-test('a CHECKPOINT: line with the pointer advanced is an ordinary advance', (t) => {
+test('a CHECKPOINT: line with the pointer advanced is an ordinary advance', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubProviders();
   try {
     const p = tempProject('claude', SONNET);
     const r = runner(p);
-    r.start();
+    r.start(); await flush();
     advance(p);
-    s.push(...end('claude', CP));
+    s.push(...end('claude', CP)); await flush();
     assert.equal(kinds(r, 'checkpoint').length, 0);
     assert.equal(r.ledger.filter((x) => x.outcome === 'done').length, 1);
     assert.equal(starts(s.calls).length, 1, 'no fresh window on the old step');
   } finally { s.restore(); t.mock.timers.reset(); }
 });
 
-test('the nudge flag carries over a checkpoint: nudged, checkpointed, then a clean stop waits', (t) => {
+test('the nudge flag carries over a checkpoint: nudged, checkpointed, then a clean stop waits', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubProviders();
   try {
     const r = runner(tempProject('claude', SONNET));
-    r.start();
-    s.push(...end('claude', 'Stopped.'));
+    r.start(); await flush();
+    s.push(...end('claude', 'Stopped.')); await flush();
     assert.equal(starts(s.calls)[1].prompt, NUDGE_PROMPT);
-    s.push(...end('claude', CP));
+    s.push(...end('claude', CP)); await flush();
     assert.equal(starts(s.calls)[2].prompt, CHECKPOINT_PROMPT);
-    s.push(...end('claude', 'Stopped again.'));
+    s.push(...end('claude', 'Stopped again.')); await flush();
     assert.equal(starts(s.calls).length, 3, 'no second nudge');
     assert.equal(kinds(r, 'nudge').length, 1);
     assert.equal(r.needsYou, true);

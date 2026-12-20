@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, appendLedger } = require('../src/runner');
+const { Runner, appendLedger, flush, tick } = require('./helpers/async-runner');
 const { STEP_PROMPT } = require('../src/constants');
 
 function tempProject(step, extra) {
@@ -34,7 +34,7 @@ function fakeSession(dir, to, resultMsg) {
   return () => { for (const k of Object.keys(orig)) session[k] = orig[k]; };
 }
 
-test('completed step appends exactly one well-formed ledger record', (t) => {
+test('completed step appends exactly one well-formed ledger record', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = fakeSession(p.path, 'none', { turnTokens: 4200, numTurns: 7, costUsd: 0.12 });
@@ -44,8 +44,8 @@ test('completed step appends exactly one well-formed ledger record', (t) => {
     r.gitCheck = () => ({ clean: true, pushed: true });
     const rows = [];
     r.appendLedger = (cwd, rec) => rows.push({ cwd, rec });
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
 
     // P22-S02 added a `step-attempt` record at every step START (A-P22-01), so the completed-step
     // record is no longer the only line — but it is still exactly one per completed step.
@@ -69,7 +69,7 @@ test('completed step appends exactly one well-formed ledger record', (t) => {
   } finally { restore(); }
 });
 
-test('a throwing appendLedger never blocks the run (step still advances)', (t) => {
+test('a throwing appendLedger never blocks the run (step still advances)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = fakeSession(p.path, 'none', {});
@@ -85,13 +85,13 @@ test('a throwing appendLedger never blocks the run (step still advances)', (t) =
     r.appendLedger = appendLedger; // real writer, but point it at a path that can't be created
     // Force a write failure: make .plan-runner a file so mkdir/append throw, then confirm no crash.
     fs.writeFileSync(path.join(p.path, '.plan-runner'), 'x');
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     assert.equal(done && done.state, 'done', 'run finished despite the ledger write failing');
   } finally { restore(); }
 });
 
-test('appendLedger writes one parseable JSON line to .plan-runner/runs.jsonl', () => {
+test('appendLedger writes one parseable JSON line to .plan-runner/runs.jsonl', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
   appendLedger(dir, { stepId: 'S1', outcome: 'done' });
   appendLedger(dir, { stepId: 'S2', outcome: 'done' });
@@ -132,48 +132,48 @@ function heldRunner(p) {
 }
 const dones = (r) => r.rows.filter((rec) => rec.outcome === 'done');
 
-test('a second result in the settle window (background job) writes no second row', (t) => {
+test('a second result in the settle window (background job) writes no second row', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const s = heldSession(p.path, 'none');
   try {
     const r = heldRunner(p);
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     assert.equal(r.finalizing, true, 'settling');
     s.send('session:message', { msg: { type: 'result' } }); // the background job's hand-back turn
     assert.equal(r.finalizing, true, 'the settle is re-armed, not ended');
-    t.mock.timers.tick(1000);
+    await tick(t, 1000);
     assert.equal(dones(r).length, 1, 'one row for the one start');
   } finally { s.restore(); }
 });
 
-test('an owner message to a step whose pointer already moved writes no second row', (t) => {
+test('an owner message to a step whose pointer already moved writes no second row', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const s = heldSession(p.path, 'none');
   try {
     const r = heldRunner(p);
-    r.start();
-    t.mock.timers.tick(0);
-    r.answer('thanks'); // its result comes back with the pointer still advanced
-    t.mock.timers.tick(1000);
+    r.start(); await flush();
+    await tick(t, 0);
+    r.answer('thanks'); await flush(); // its result comes back with the pointer still advanced
+    await tick(t, 1000);
     assert.equal(dones(r).length, 1, 'one row for the one start');
   } finally { s.restore(); }
 });
 
-test('a later start of the same step writes its own row', (t) => {
+test('a later start of the same step writes its own row', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const s = heldSession(p.path, 'none');
   try {
     const r = heldRunner(p);
     r.now = () => 0; // same clock both runs: the guard must not key on time alone
-    r.start();
-    t.mock.timers.tick(1000);
+    r.start(); await flush();
+    await tick(t, 1000);
     fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: S1\n'); // a later run
-    r.start();
-    t.mock.timers.tick(1000);
+    r.start(); await flush();
+    await tick(t, 1000);
     assert.equal(s.starts, 2, 'two real starts');
     assert.deepEqual(dones(r).map((rec) => rec.stepId), ['S1', 'S1'], 'one row per start');
   } finally { s.restore(); }
@@ -185,7 +185,7 @@ const { MAX_RETRIES } = require('../src/runner');
 const T0 = Date.UTC(2026, 11, 1);
 const HOUR = 3600 * 1000;
 
-test('an untagged, unpaused, unanswered row is byte-identical to the pre-P28-S05 row', (t) => {
+test('an untagged, unpaused, unanswered row is byte-identical to the pre-P28-S05 row', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = fakeSession(p.path, 'none', { turnTokens: 4200, numTurns: 7, costUsd: 0.12 });
@@ -193,8 +193,8 @@ test('an untagged, unpaused, unanswered row is byte-identical to the pre-P28-S05
     const r = heldRunner(p);
     r.finalizeMs = 0;
     r.now = () => T0;
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     assert.equal(JSON.stringify(dones(r)[0]), '{"stepId":"S1","engine":"claude","model":"opus","effort":"high",'
       + '"startedAt":"2026-12-01T00:00:00.000Z","endedAt":"2026-12-01T00:00:00.000Z","numTurns":7,"tokens":4200,'
       + '"costUsd":0.12,"outcome":"done"}');
@@ -221,7 +221,7 @@ function scriptedSession(dir, script) {
   return () => { for (const k of Object.keys(orig)) session[k] = orig[k]; };
 }
 
-test('an escalated step\'s row has the tag\'s model and the model it ended on', (t) => {
+test('an escalated step\'s row has the tag\'s model and the model it ended on', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('P05-S03');
   fs.mkdirSync(path.join(p.path, 'planning', 'plans'), { recursive: true });
@@ -232,8 +232,8 @@ test('an escalated step\'s row has the tag\'s model and the model it ended on', 
     const r = heldRunner(p);
     r.finalizeMs = 0;
     r.retryBackoffMs = 0;
-    r.start();
-    for (let i = 0; i < 10; i++) t.mock.timers.tick(0);
+    r.start(); await flush();
+    for (let i = 0; i < 10; i++) await tick(t, 0);
     const done = dones(r)[0];
     assert.equal(done.escalations, 1, 'it stepped up once');
     assert.equal(done.taggedModel, 'sonnet');
@@ -243,7 +243,7 @@ test('an escalated step\'s row has the tag\'s model and the model it ended on', 
   } finally { restore(); }
 });
 
-test('two hours in needs-you, then an answer → ownerWaitMs is the two hours', (t) => {
+test('two hours in needs-you, then an answer → ownerWaitMs is the two hours', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = scriptedSession(p.path, ['idle', 'advance']);
@@ -252,20 +252,20 @@ test('two hours in needs-you, then an answer → ownerWaitMs is the two hours', 
     r.finalizeMs = 0;
     let clock = T0;
     r.now = () => clock;
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     assert.equal(r.needsYou, true, 'waiting on the owner');
     clock += 2 * HOUR;
-    r.answer('go on');
+    r.answer('go on'); await flush();
     clock += 5000; // the answered turn's own work is not owner wait
-    t.mock.timers.tick(0);
+    await tick(t, 0);
     const done = dones(r)[0];
     assert.equal(done.ownerWaitMs, 2 * HOUR);
     assert.equal('pausedMs' in done, false, 'never paused → no field');
   } finally { restore(); }
 });
 
-test('a usage pause mid-step → pausedMs is the time it was held', (t) => {
+test('a usage pause mid-step → pausedMs is the time it was held', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const restore = scriptedSession(p.path, ['live', 'advance']);
@@ -275,13 +275,13 @@ test('a usage pause mid-step → pausedMs is the time it was held', (t) => {
     let clock = T0, over = false;
     r.now = () => clock;
     r.usageGate = { isOverThreshold: () => over };
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     over = true; r.onUsageUpdate();
     assert.equal(r.paused, true, 'held on the usage gate');
     clock += 30 * 60 * 1000;
     over = false; r.onUsageUpdate(); // resumes the same session, which advances
-    t.mock.timers.tick(0);
+    await tick(t, 0);
     const done = dones(r)[0];
     assert.equal(done.pausedMs, 30 * 60 * 1000);
     assert.equal('ownerWaitMs' in done, false, 'never in needs-you → no field');

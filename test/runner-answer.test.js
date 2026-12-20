@@ -9,7 +9,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Runner } = require('../src/runner');
+const { Runner, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step, engine) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
@@ -43,7 +43,7 @@ function stubProvider(mod, dir, advanceTo) {
 // P09-S01 (D-027): a composer send while PAUSED is an explicit resume. Before the fix answer()
 // left this.paused set, so _onTurnEnd's `paused` guard dropped the follow-up turn's result and the
 // loop desynced (pointer advanced, runner never noticed). Pause mid-turn → answer → step advances.
-test('answer while paused resumes tracking and advances the loop (D-027)', (t) => {
+test('answer while paused resumes tracking and advances the loop (D-027)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1', 'claude');
   const mod = require('../src/session');
@@ -72,13 +72,13 @@ test('answer while paused resumes tracking and advances the loop (D-027)', (t) =
     r.on('step-done', (d) => advanced.push(d));
     r.on('resumed', () => resumed.push(1));
 
-    r.start();
-    t.mock.timers.tick(0);
+    r.start(); await flush();
+    await tick(t, 0);
     gate.over = true; r.onUsageUpdate();        // usage crosses threshold mid-turn → pause
     assert.equal(r.paused, true, 'paused on the usage gate');
 
-    r.answer('keep going');                      // send while paused = explicit resume (D-027)
-    t.mock.timers.tick(0);
+    r.answer('keep going'); await flush();                      // send while paused = explicit resume (D-027)
+    await tick(t, 0);
 
     assert.equal(r.paused, false, 'answer cleared the pause');
     assert.equal(resumed.length, 1, 'answer emitted resumed');
@@ -89,7 +89,7 @@ test('answer while paused resumes tracking and advances the loop (D-027)', (t) =
 });
 
 for (const engine of ['claude', 'codex']) {
-  test(`${engine}: needs-you → answer advances the loop (not stall)`, (t) => {
+  test(`${engine}: needs-you → answer advances the loop (not stall)`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
     const p = tempProject('S1', engine);
     const mod = require(engine === 'codex' ? '../src/codex' : '../src/session');
@@ -102,13 +102,13 @@ for (const engine of ['claude', 'codex']) {
       r.on('done', (d) => { done = d; });
       r.on('step-done', (d) => advanced.push(d));
 
-      r.start();
-      t.mock.timers.tick(0);
+      r.start(); await flush();
+      await tick(t, 0);
       assert.equal(r.needsYou, true, 'first turn left the pointer unchanged → needs-you');
       assert.equal(done, null, 'not finished — waiting on the answer');
 
-      r.answer('do the thing');
-      t.mock.timers.tick(0); // drain the advance → runNext → finish chain
+      r.answer('do the thing'); await flush();
+      await tick(t, 0); // drain the advance → runNext → finish chain
 
       assert.equal(calls.chat, 1, 'answer routed through provider.chat');
       assert.ok(calls.chatHadHook, 'answer passed the turn-end wrapper so the follow-up turn advances');

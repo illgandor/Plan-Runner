@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, MAX_RETRIES } = require('../src/runner');
+const { Runner, MAX_RETRIES, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
@@ -37,7 +37,7 @@ function fakeScripted(dir, script) {
   return { calls, restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
-test('an error turn-end retries the step in a fresh session, then advances on success', (t) => {
+test('an error turn-end retries the step in a fresh session, then advances on success', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   // call0: S1 errors. call1 (retry): S1 succeeds, pointer → none → project finishes.
@@ -51,15 +51,15 @@ test('an error turn-end retries the step in a fresh session, then advances on su
     let done = null;
     r.on('done', (d) => { done = d; });
 
-    r.start();
-    t.mock.timers.tick(0); // fire the retry backoff timer, then drain the advance setImmediate
+    r.start(); await flush();
+    await tick(t, 0); // fire the retry backoff timer, then drain the advance setImmediate
 
     assert.equal(calls.start, 2, 'started twice: initial + one retry');
     assert.equal(done && done.state, 'done', 'the retry advanced the step and finished the project');
   } finally { restore(); }
 });
 
-test('errors past the retry bound drop to a distinct "errored" needs-you', (t) => {
+test('errors past the retry bound drop to a distinct "errored" needs-you', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const p = tempProject('S1');
   const { calls, restore } = fakeScripted(p.path, () => ({ type: 'error' })); // every attempt errors
@@ -69,7 +69,7 @@ test('errors past the retry bound drop to a distinct "errored" needs-you', (t) =
     let status = null;
     r.on('status', (s) => { status = s; });
 
-    r.start();
+    r.start(); await flush();
     t.mock.timers.runAll(); // fire every backoff timer, including ones scheduled while firing
 
     assert.equal(calls.start, 1 + MAX_RETRIES, 'initial start + MAX_RETRIES retries');
@@ -79,7 +79,7 @@ test('errors past the retry bound drop to a distinct "errored" needs-you', (t) =
   } finally { restore(); }
 });
 
-test('a clean result that does not advance is an unchanged needs-you (no retry)', () => {
+test('a clean result that does not advance is an unchanged needs-you (no retry)', async () => {
   const p = tempProject('S1');
   const { calls, restore } = fakeScripted(p.path, () => ({ type: 'result' })); // clean, no pointer move
   try {
@@ -87,7 +87,7 @@ test('a clean result that does not advance is an unchanged needs-you (no retry)'
     let status = null;
     r.on('status', (s) => { status = s; });
 
-    r.start();
+    r.start(); await flush();
 
     assert.equal(calls.start, 1, 'a clean result never retries');
     assert.equal(r.needsYou, true, 'still waits on you');

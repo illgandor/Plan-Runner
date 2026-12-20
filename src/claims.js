@@ -8,8 +8,11 @@
 //     stolen by fast-forward — whoever is furthest ahead wins, which is no exclusivity at all (§2.1).
 // Pure and vscode-free (the src/presence-id.js shape, A-P10-02) and it reads nothing from presence:
 // a claim is decided by git alone (INV-4). Nothing calls this until P18-S02.
+// Every export is async (P30-S04): a 20 s push may stall the one project waiting on it, never the
+// whole process. The `exec` seam keeps the old sync exec's shape — (bin, args, opts) → stdout, throwing
+// on non-zero with `stderr` attached — but may return a promise.
 'use strict';
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 
 // Identical in every git repo, so no object has to be created for the tree.
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -26,23 +29,35 @@ const REJECTED = /!\s*\[(?:remote\s+)?rejected\]/i;
 
 const claimRef = (step) => `refs/claims/${String(step || '').trim()}`;
 
+// execFile with the sync exec's contract: resolves stdout, rejects with stdout/stderr on the error,
+// and writes `input` to stdin (commit-tree reads the claim payload there). stdin is always ended,
+// so no git command can sit waiting on it.
+function execAsync(bin, args, { input, ...opts } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(bin, args, opts, (err, stdout, stderr) =>
+      (err ? reject(Object.assign(err, { stdout, stderr })) : resolve(stdout)));
+    child.stdin.on('error', () => {}); // git exiting before reading stdin is its own error, above
+    child.stdin.end(input == null ? undefined : input);
+  });
+}
+
 function gitIn(cwd, exec, timeout) {
-  return (args, input) => String(exec('git', args, {
+  return async (args, input) => String(await exec('git', args, {
     cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout, windowsHide: true,
     // Never prompt for credentials: an unattended run must not block on a password dialog.
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   }) || '');
 }
 
-// execFileSync throws on non-zero; git push reports the rejection on stderr.
+// exec rejects on non-zero; git push reports the rejection on stderr.
 const output = (e) => `${(e && e.stderr) || ''}${(e && e.stdout) || ''}` || String((e && e.message) || e);
 
 // One compare-and-swap: build the claim commit, then push it under a LEASE. The lease is the whole
 // mechanism — `''` means "the ref must not exist" (a take), a sha means "the ref is still exactly
 // this" (a self-reclaim, P18-S03). Both are `--force-with-lease`; an unleased overwrite is banned
 // outright (§4.4), so this is the only place a claim ref is ever written.
-function cas(cwd, { step, driver, host, ts, breaker, reason } = {}, lease = '',
-  { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS, now = () => new Date().toISOString() } = {}) {
+async function cas(cwd, { step, driver, host, ts, breaker, reason } = {}, lease = '',
+  { exec = execAsync, timeout = CLAIM_TIMEOUT_MS, now = () => new Date().toISOString() } = {}) {
   const ref = claimRef(step);
   const git = gitIn(cwd, exec, timeout);
   // The two extra lines appear on a BREAK only (P18-S04) — so a claim read back says not just who
@@ -51,7 +66,7 @@ function cas(cwd, { step, driver, host, ts, breaker, reason } = {}, lease = '',
     + (breaker ? `breaker: ${breaker}\nreason: ${reason}\n` : '');
   let sha;
   try {
-    sha = git(['commit-tree', EMPTY_TREE], payload).trim();
+    sha = (await git(['commit-tree', EMPTY_TREE], payload)).trim();
   } catch (e) {
     return { verdict: 'unreachable', ref, sha: null, detail: output(e) };
   }
@@ -60,7 +75,7 @@ function cas(cwd, { step, driver, host, ts, breaker, reason } = {}, lease = '',
     // when the local ref is stale, and succeeds on a free step (E8b). Belt-and-braces over the
     // unique-value rule, never a substitute for it. An UNLEASED overwrite is banned outright (§4.4): the
     // remote does not protect a claim ref, so the mechanism's integrity rests on never issuing one.
-    git(['push', `--force-with-lease=${ref}:${lease}`, 'origin', `${sha}:${ref}`]);
+    await git(['push', `--force-with-lease=${ref}:${lease}`, 'origin', `${sha}:${ref}`]);
     return { verdict: 'taken', ref, sha, detail: '' };
   } catch (e) {
     const detail = output(e);
@@ -87,7 +102,7 @@ const reclaim = (cwd, payload, sha, opts) => cas(cwd, payload, String(sha || '')
 // deciding comes back `held`, not stolen. A bare `--force` stays banned even here (§4.4).
 // No reason, or no breaker to attribute it to, is no break — an unattributed force-update IS the
 // silent steal the mechanism exists to prevent, so this refuses before it touches git.
-function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
+async function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
   const why = String(reason || '').trim();
   const who = String(driver || '').trim();
   if (!why || !who) {
@@ -100,10 +115,10 @@ function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
 
 // Release is a plain ref delete (§2.6). A failed delete is NOT fatal — it degrades to the stale
 // claim of §4.3, which the holder reclaims automatically on its next run.
-function release(cwd, step, { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+async function release(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
   const ref = claimRef(step);
   try {
-    gitIn(cwd, exec, timeout)(['push', 'origin', `:${ref}`]);
+    await gitIn(cwd, exec, timeout)(['push', 'origin', `:${ref}`]);
     return { released: true, ref, detail: '' };
   } catch (e) {
     return { released: false, ref, detail: output(e) };
@@ -122,18 +137,18 @@ function parsePayload(body) {
 // `ls-remote` needs no fetch, no working tree and no checkout (~0.25s, §2.5). Claim refs are outside
 // the default refspec, so reading the PAYLOAD needs the explicit one; if that fetch fails we still
 // name the sha rather than going silent — a refusal must say what it saw (INV-7).
-function holder(cwd, step, { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+async function holder(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
   const ref = claimRef(step);
   const git = gitIn(cwd, exec, timeout);
   let sha = '';
   try {
-    sha = (git(['ls-remote', 'origin', ref]).split(/\s/)[0] || '').trim();
+    sha = ((await git(['ls-remote', 'origin', ref])).split(/\s/)[0] || '').trim();
   } catch { return null; }
   if (!sha) return null; // the claim was released between the rejection and this read
   let body = '';
   try {
-    git(['fetch', '--quiet', 'origin', `+${ref}:${ref}`]);
-    body = git(['cat-file', 'commit', sha]);
+    await git(['fetch', '--quiet', 'origin', `+${ref}:${ref}`]);
+    body = await git(['cat-file', 'commit', sha]);
   } catch { /* the sha alone still identifies the claim */ }
   return { step, ref, sha, ...parsePayload(body) };
 }

@@ -208,7 +208,7 @@ async function breakClaimCommand() {
     validateInput: (v) => ((v || '').trim() ? null : 'Name the step whose claim you are breaking.'),
   })) || '').trim();
   if (!step) return;                                   // dismissed — a break is never assumed
-  const h = claims.holder(p.path, step);
+  const h = await claims.holder(p.path, step);
   if (!h) return void vscode.window.showInformationMessage(`No claim on ${step} — nothing to break.`);
   const held = `${h.driver || '(unknown)'} on ${h.host || '(unknown)'} since ${h.ts || '(unknown)'}`;
   const reason = ((await vscode.window.showInputBox({ title: `Break the claim on ${step}`,
@@ -220,7 +220,7 @@ async function breakClaimCommand() {
     { modal: true, detail: `It will be reattributed to you (${p.lane || 'no lane set'}) with your reason.` },
     'Break claim');
   if (go !== 'Break claim') return;
-  const res = claims.breakClaim(p.path, { step, driver: p.lane, host: require('os').hostname(), reason }, h.sha);
+  const res = await claims.breakClaim(p.path, { step, driver: p.lane, host: require('os').hostname(), reason }, h.sha);
   const msg = res.verdict === 'taken'
     ? `Broke the claim on ${step} (was ${held}) — you hold it now. Reason: ${reason}`
     // `held` here means it changed hands while the dialog was open; the lease caught it (§4.4).

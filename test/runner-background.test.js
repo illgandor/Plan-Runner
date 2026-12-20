@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, RESUME_PROMPT } = require('../src/runner');
+const { Runner, RESUME_PROMPT, flush, tick } = require('./helpers/async-runner');
 
 const OPUS = '  `[model: opus]`  `[effort: high]`';
 
@@ -66,11 +66,11 @@ const text = (t) => ({ type: 'assistant-text', text: t });
 const result = (t = '') => ({ type: 'result', text: t });
 const statuses = (r) => r.log.filter(([n]) => n === 'status').map(([, d]) => d);
 
-test('(a) P04-S35: four background reviewers → waiting, hand-backs spend usage → paused at 0.9, resumed on reset', () => {
+test('(a) P04-S35: four background reviewers → waiting, hand-backs spend usage → paused at 0.9, resumed on reset', async () => {
   const s = stubSession();
   try {
     const r = runner(tempProject('  `[model: fable]`  `[effort: high]`')); // P04-S35 ran at the top tier
-    r.start();
+    r.start(); await flush();
     // 23:38:21–44 four Agent calls; the CLI runs them in the background (no run_in_background input).
     for (const i of [1, 2, 3, 4]) s.push(agent(`a${i}`), started(`k${i}`, `a${i}`), launched(`a${i}`));
     s.push({ type: 'background-tasks', taskIds: ['k1', 'k2', 'k3', 'k4'] });
@@ -103,11 +103,11 @@ test('(a) P04-S35: four background reviewers → waiting, hand-backs spend usage
   } finally { s.restore(); }
 });
 
-test('(b) a clean result with tasks live never escalates; the last hand-back is judged as today', () => {
+test('(b) a clean result with tasks live never escalates; the last hand-back is judged as today', async () => {
   const s = stubSession();
   try {
     const r = runner(tempProject(OPUS));
-    r.start();
+    r.start(); await flush();
     s.push(agent('a1'), launched('a1'), { type: 'background-tasks', taskIds: ['k1'] },
       text('Waiting on the round-2 critic before commit'), result());           // P04-S32 04:12:33
     assert.strictEqual(r.ledger.filter((x) => x.kind === 'escalation').length, 0, 'no escalation');
@@ -122,11 +122,11 @@ test('(b) a clean result with tasks live never escalates; the last hand-back is 
   } finally { s.restore(); }
 });
 
-test('(c) P04-S32: the flag was cleared, later activity re-arms the gate → paused at 0.9', () => {
+test('(c) P04-S32: the flag was cleared, later activity re-arms the gate → paused at 0.9', async () => {
   const s = stubSession();
   try {
     const r = runner(tempProject());
-    r.start();
+    r.start(); await flush();
     s.push(text('Waiting on the critic.'), result());                         // a missed set → needs-you
     assert.strictEqual(r.needsYou, true);
     assert.strictEqual(r._turnLive, false, 'the flag is cleared');
@@ -143,20 +143,20 @@ test('(c) P04-S32: the flag was cleared, later activity re-arms the gate → pau
   } finally { s.restore(); }
 });
 
-test('(d) the idle cap ends the wait; any message restarts it', (t) => {
+test('(d) the idle cap ends the wait; any message restarts it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubSession();
   try {
     const r = runner(tempProject());
     r.bgIdleMs = 1000;
-    r.start();
+    r.start(); await flush();
     s.push(agent('a1'), started('k1', 'a1'), launched('a1'), result());
     assert.strictEqual(statuses(r).at(-1).detail, 'P04-S35: waiting on 1 background agent(s)');
-    t.mock.timers.tick(999);
+    await tick(t, 999);
     s.push({ type: 'tool-use', toolUseId: 's1', name: 'Bash', input: {}, parent: 'a1' }); // the agent works
-    t.mock.timers.tick(999);
+    await tick(t, 999);
     assert.strictEqual(r.needsYou, false, 'a message restarted the cap');
-    t.mock.timers.tick(1);
+    await tick(t, 1);
     assert.strictEqual(r.needsYou, true, 'silence for the full cap → judged as today (needs-you)');
     assert.strictEqual(r._turnLive, false);
     assert.deepStrictEqual(statuses(r).at(-1), { state: 'needs-you', step: 'P04-S35',
@@ -164,23 +164,23 @@ test('(d) the idle cap ends the wait; any message restarts it', (t) => {
   } finally { s.restore(); }
 });
 
-test('(e) a foreground-only step emits exactly the pre-S01 event sequence', (t) => {
+test('(e) a foreground-only step emits exactly the pre-S01 event sequence', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
   const s = stubSession();
   try {
     const p = tempProject();
     const r = runner(p);
-    r.start();
+    r.start(); await flush();
     // A foreground agent: its task events bracket its result, so nothing is left live at the end.
     s.push({ type: 'init', sessionId: 'sess-1' }, agent('a1'), started('k1', 'a1'),
       { type: 'tool-use', toolUseId: 's1', name: 'Read', input: {}, parent: 'a1' },
       { type: 'tool-result', toolUseId: 's1', result: 'x', isError: false, parent: 'a1' },
       done('k1', 'a1'), { type: 'tool-result', toolUseId: 'a1', result: 'ok', isError: false },
       text('Which option?'), result('Which option?'));
-    r.answer('the first');
+    r.answer('the first'); await flush();
     fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: none\n');
     s.push(text('Done.'), result('Done.'));
-    t.mock.timers.tick(0);
+    await tick(t, 0);
     // Recorded on 693c151 (before S01) with this same script.
     assert.deepStrictEqual(r.log, [
       ['status', { state: 'running', step: 'P04-S35', detail: 'Running P04-S35' }],
