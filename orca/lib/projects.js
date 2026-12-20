@@ -1,0 +1,166 @@
+'use strict';
+// One worker, many projects (PLAN-30 §5, research 24 §1). Orca runs ONE worker for every workspace
+// in the window, so everything VS Code keeps per window is kept here per project PATH. The engine
+// already keys sessions by path (project().id === path), so routing is a lookup, not a translation.
+// Focus never carries a path (research 22 H9): workspace.changed gives an id, workspace.list joins it.
+const path = require('path');
+const { guard } = require('./guard');
+
+// Runner events the panel renders, as VS Code's ensureRunner() posts them.
+const RUNNER_EVENTS = {
+  status: (s) => ({ kind: 'status', ...s }),
+  'step-started': (s) => ({ kind: 'step-started', ...s }),
+  'step-done': (d) => ({ kind: 'step-done', ...d }),
+  done: (d) => ({ kind: 'done', ...d }),
+  paused: (d) => ({ kind: 'paused', reason: d.reason }),
+  resumed: () => ({ kind: 'resumed' }),
+};
+const REQUESTS = new Set(['session:permission-request', 'session:dialog-request']);
+
+function createProjects({
+  orca,
+  post,                                   // the batcher's push: worker → panel, already rate-safe
+  isMasterPlan = require('../../src/progress').isMasterPlan,
+  readPointer = require('../../src/progress').readPointer,
+  usageFor = require('../../src/usage').usageFor,
+  makeRunner = (project, usageGate) => new (require('../../src/runner').Runner)(project, { usageGate }),
+  // S15 hands this the real presence settings; until then an empty url keeps every loop dark (D-039).
+  makePresence = (rec) => require('../../src/presence').startPresence({ settings: { url: '', token: '', name: '' }, cwd: rec.path }),
+  log = console.error,
+}) {
+  const records = new Map();    // path → record
+  const workspaces = new Map(); // workspace id → path
+  const requests = new Map();   // open card requestId → path (fallback for a cancel with no id)
+  const listening = new Set();  // engines whose UsageService already fans out to us
+  let focused = null;
+
+  function record(p) {
+    let rec = records.get(p);
+    if (!rec) {
+      rec = {
+        path: p, name: path.basename(p), runner: null, presence: null,
+        replay: null, // S11 fills it
+        state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // S15 persists it
+        workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
+      };
+      records.set(p, rec);
+    }
+    return rec;
+  }
+
+  // Worker → panel for ONE project: only the focused one posts. The rest run at full speed silently.
+  function postFor(p, item) { if (p && p === focused) post(item); }
+
+  // The single sink (session.setSink — codex sends through session's sink too, so one covers both).
+  function sink(evt) {
+    const pl = (evt && evt.payload) || {};
+    if (REQUESTS.has(evt.channel)) requests.set(pl.requestId, pl.id);
+    let p = pl.id;
+    if (evt.channel === 'session:request-cancelled') { p = p || requests.get(pl.requestId); requests.delete(pl.requestId); }
+    postFor(p, evt);
+  }
+
+  // The engine's account-wide meter (S03). One listener per service, fanned out to every project
+  // on that engine — a usage pause still holds every Claude project together.
+  function usage(engine) {
+    const u = usageFor(engine);
+    if (!listening.has(engine)) {
+      listening.add(engine);
+      u.on('update', guard((s) => {
+        for (const rec of records.values()) {
+          if (rec.state.engine !== engine) continue;
+          rec.presence?.setUsage(s);
+          rec.runner?.onUsageUpdate();
+        }
+      }, 'usage.update', log));
+      u.start();
+    }
+    return u;
+  }
+
+  function project(rec) {
+    const s = rec.state;
+    return { id: rec.path, path: rec.path, name: rec.name, engine: s.engine, model: s.model, effort: s.effort,
+      mode: s.mode, lane: '', maxTurns: 0, maxStepsPerRun: 0, stopAtTime: '' };
+  }
+
+  // Lazy, one per path, never two — and never for a folder that is not a master-plan project.
+  function runnerFor(p) {
+    const rec = record(p);
+    if (rec.runner) { rec.runner.project = project(rec); return rec.runner; }
+    if (!isMasterPlan(p)) return null;
+    rec.runner = makeRunner(project(rec), usage(rec.state.engine));
+    for (const [ev, toItem] of Object.entries(RUNNER_EVENTS))
+      rec.runner.on(ev, guard((d) => postFor(p, toItem(d || {})), `runner.${ev}`, log));
+    return rec.runner;
+  }
+
+  // One presence loop per ENABLED path; disabling stops it and tears the run down now.
+  function setEnabled(p, v) {
+    const rec = record(p);
+    rec.state.enabled = !!v;
+    if (v && !rec.presence) {
+      rec.presence = makePresence(rec);
+      rec.presence.setUsage(usage(rec.state.engine).snapshot());
+    } else if (!v) {
+      rec.presence?.stop(); rec.presence = null;
+      rec.runner?.abort();
+    }
+    postFor(p, { kind: 'enabled', value: rec.state.enabled });
+  }
+
+  // What a freshly loaded panel shows for the focused project: run controls, or the splash
+  // (research 20 gap 4 — `isMasterPlan` per focus replaces workspaceContains:PROGRESS.md).
+  function opening() {
+    if (!focused) return [{ kind: 'splash', text: 'Open a master-plan project folder to begin.' }];
+    const rec = record(focused);
+    if (!isMasterPlan(focused))
+      return [{ kind: 'splash', text: `No PROGRESS.md in ${rec.name} — not a master-plan project. Run the master-plan skill here first.` }];
+    return [{ kind: 'enabled', value: rec.state.enabled },
+      { kind: 'splash', text: `Workspace: ${rec.name} — NEXT: ${readPointer(focused, '') || '(none)'}` }];
+  }
+
+  function add(id, p) {
+    if (!id || !p) return;
+    workspaces.set(id, p);
+    records.get(p)?.workspaceIds.add(id);
+  }
+  function remove(id) {
+    const p = workspaces.get(id);
+    workspaces.delete(id);
+    records.get(p)?.workspaceIds.delete(id);
+  }
+  async function refresh() {
+    const r = await orca.host.call('workspace.list', {});
+    workspaces.clear();
+    for (const rec of records.values()) rec.workspaceIds.clear();
+    for (const w of (r && r.workspaces) || []) add(w.id, w.path);
+  }
+
+  async function onChanged(e) {
+    const id = e && e.context && e.context.workspaceId;
+    let p = (id && workspaces.get(id)) || null;
+    if (id && !p) { await refresh(); p = workspaces.get(id) || null; }
+    if (p === focused) return;
+    focused = p;
+    if (p) record(p);
+    post({ kind: '__reload' }); // host-shim reloads; the fresh page's `ready` gets the new project
+  }
+
+  // Subscribe to Orca. The list is read BEFORE the focus listener, so the first changed event
+  // (Orca sends the current context to every new subscriber) can already be joined.
+  async function attach() {
+    await refresh();
+    const ev = orca.events;
+    ev.on('workspace.created', guard((e) => add(e.workspaceListId || e.workspaceId, e.path), 'workspace.created', log));
+    ev.on('workspace.removed', guard((e) => remove(e.workspaceListId || e.workspaceId), 'workspace.removed', log));
+    ev.on('workspace.changed', guard(onChanged, 'workspace.changed', log));
+  }
+
+  return {
+    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor,
+    records, workspaces, focused: () => focused,
+  };
+}
+
+module.exports = { createProjects };

@@ -2,9 +2,12 @@
 // `activate` is never called. Bundled by `npm run build:orca` to orca/dist/main.mjs.
 import guardLib from './lib/guard.js';
 import batcherLib from './lib/batcher.js';
+import projectsLib from './lib/projects.js';
+import session from '../src/session.js';
 
 const { guard } = guardLib;
 const { createBatcher } = batcherLib;
+const { createProjects } = projectsLib;
 // Stamped by scripts/build-orca.js from package.json (esbuild `define`).
 const VERSION = __PLAN_RUNNER_VERSION__;
 const runtime = () => (process.versions.bun ? 'bun' : 'node');
@@ -23,6 +26,13 @@ export default function activate(orca) {
     setTimer: (fn, ms) => setTimeout(guard(fn, 'batcher.flush'), ms),
   });
   orca.panels.handle('diag.batcher', guard(async () => ({ ok: true, ...batcher.stats() }), 'diag.batcher'));
+  // One record per project path; the one engine sink routes by payload.id to the focused project.
+  const projects = createProjects({ orca, post: (item) => batcher.push(item) });
+  session.setSink(guard(projects.sink, 'session.sink'));
+  guard(projects.attach, 'projects.attach')();
+  orca.panels.handle('diag.projects', guard(async () => ({
+    ok: true, focused: projects.focused(), workspaces: projects.workspaces.size, records: projects.records.size,
+  }), 'diag.projects'));
 }
 
 // S17 fills this: stop every live session before the 2 s grace runs out (22 W7).

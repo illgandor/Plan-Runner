@@ -32,6 +32,11 @@
         "whenHidden": "keep"
       }
     ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" }
+    ],
     "commands": [
       { "id": "planRunner.toggle", "title": "Plan Runner: Toggle Auto-Run for this Workspace" },
       { "id": "planRunner.start", "title": "Plan Runner: Start" },
