@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "plan-runner-update-probe",
+  "name": "Plan Runner Update Probe",
+  "version": "0.0.2",
+  "description": "PLAN-29 throwaway: proves a Git-installed plugin can update itself and resume from a note. Deleted by P29-S15.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "version",
+        "text": "update-probe",
+        "icon": "activity"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
