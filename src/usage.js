@@ -282,30 +282,10 @@ class UsageService extends EventEmitter {
     this.stopped = false;   // stop() ran — an in-flight poll must not emit or re-arm
   }
 
-  // Guarded against a leaked/double poller on engine-switch: don't start a second loop if one
+  // Guarded against a leaked/double poller: don't start a second loop if one
   // is already armed or in flight, and don't let a poll that resolves after stop() re-arm.
   start() { this.stopped = false; if (this._timer == null && !this._inFlight) this._tick(); }
   stop() { this.stopped = true; clearTimeout(this._timer); this._timer = null; }
-
-  // Switch which engine's usage this poller reads (P16-S08). Swapping the fetcher is not enough:
-  // every reading held here belongs to the OLD account, and the anti-flicker rule would faithfully
-  // keep painting Claude's 82% as Codex's until a Codex reading landed — the one case where "keep
-  // last-good" is a lie rather than a kindness. So the readings are DROPPED with the source, which
-  // is also what makes a machine that has never run Codex render "unknown" and never 0% (D-074:
-  // the two engines' readings never merge). Idempotent: same engine → no-op, so a repaint or a
-  // second switch to the engine already selected cannot throw away a good reading.
-  setEngine(engine) {
-    const next = engine === 'codex' ? 'codex' : 'claude';
-    if (next === this.engine) return;
-    this.stop();
-    this.engine = next;
-    this.fetch = fetcherFor(next);
-    this.session = this.week = this.fable = null;
-    this.sessionResetsAt = this.weekResetsAt = null;
-    this.events = {};
-    this.max = this.checked = this.error = null;
-    this.start();
-  }
 
   async _tick() {
     this.stopped = false; // a fresh tick (start or self-reschedule) is live until stop() says otherwise
@@ -472,7 +452,21 @@ class UsageService extends EventEmitter {
   }
 }
 
+// P30-S03: usage is ACCOUNT-wide, so there is at most one service per engine (research 21 §5 #8),
+// shared by every runner of that engine. An instance never changes engine — the old setEngine()
+// swap thrashed (and wiped last-good) whenever two projects on different engines shared it — so
+// a Claude reading can never be painted as Codex's (D-074). `config` applies only on first use.
+const services = new Map();
+function usageFor(engine, config = {}) {
+  const e = engine === 'codex' ? 'codex' : 'claude';
+  if (!services.has(e)) services.set(e, new UsageService({ ...config, engine: e }));
+  return services.get(e);
+}
+// Stop and forget every instance (shutdown, and a clean slate between tests).
+function stopUsage() { for (const s of services.values()) s.stop(); services.clear(); }
+
 module.exports = {
-  UsageService, defaultFetch, fetcherFor, cleanupUsageSession, parseUsageText, parseResets, parseResetAt, resetText,
+  UsageService, usageFor, stopUsage,
+  defaultFetch, fetcherFor, cleanupUsageSession, parseUsageText, parseResets, parseResetAt, resetText,
   spawnArgs, pollEnv, usesModel, eventPct, eventResetAt, FETCH_TIMEOUT_MS, EVENT_DIVERGENCE_PCT,
 };

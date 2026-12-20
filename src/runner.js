@@ -275,7 +275,9 @@ const RESUME_PROMPT =
 
 class Runner extends EventEmitter {
   // project: { id, path, name, model, effort, mode }
-  constructor(project) {
+  // usageGate: the account-wide UsageService for project.engine (usage.js usageFor, P30-S03) —
+  // a runner reads ONLY the gate it is given, so a Codex run never pauses on Claude's meter.
+  constructor(project, { usageGate = null } = {}) {
     super();
     this.project = project;
     this.running = false;
@@ -286,7 +288,7 @@ class Runner extends EventEmitter {
     this.currentStep = null;
     this.stepsRun = 0;
     this._gen = 0;
-    this.usageGate = null;   // { isOverThreshold() } — set by the extension (UsageService)
+    this.usageGate = usageGate; // { isOverThreshold() } — its engine's UsageService
     this.paused = false;     // held on the usage gate (between-steps OR mid-turn)
     this.manualPause = false; // owner-set hold (either engine, D-077) — usage gate won't auto-resume it
     this.gating = false;     // true = between-steps hold (no live session yet)

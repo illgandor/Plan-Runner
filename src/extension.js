@@ -13,7 +13,7 @@ const { isMasterPlan, readPointer, readPlanFraction } = require('./progress');
 const claims = require('./claims');   // ONLY for the break command — the runner has its own injection
 const skills = require('./skills');
 const updater = require('./updater');
-const { UsageService, resetText } = require('./usage');
+const { usageFor, stopUsage, resetText } = require('./usage');
 const { startPresence, runState, claimStep } = require('./presence');
 const { laneRefresher, planText, LANE_REFRESH_MS } = require('./lanes');
 const { answerAsk } = require('./agent-ask');
@@ -104,7 +104,7 @@ function notifyIfAutoReviewGated() {
 let ctx = null;
 let view = null;        // the live WebviewView (null until the panel is opened)
 let runner = null;
-let usage = null;       // account-wide UsageService (one poller for the extension)
+let usage = null;       // this window's engine's account-wide UsageService (useUsage)
 let statusItem = null;
 let runningStep = null; // id shown in the status bar while a step is in flight (null = none)
 let lastNotify = null;  // dedupe key so a repeated transition doesn't re-fire an OS notification
@@ -309,15 +309,35 @@ function setEnabled(v) {
   if (!v && runner) runner.abort(); // disabling the workspace tears down now, not gracefully
 }
 
+// P30-S03: the window's meter is its engine's account-wide service (usage.js usageFor). Only that
+// one polls here: a switch stops the old engine's poll and keeps its readings (same account).
+function useUsage(engine) {
+  const next = usageFor(engine, usageConfig());
+  if (next === usage) return;
+  usage?.stop();
+  usage = next;
+  // Presence FIRST, then the gate, then the repaint. onUsageUpdate() can run _runNext()/_pause()
+  // — the whole step machine — and postUsage() touches the webview; a throw in either used to
+  // starve the reading that trails them, and a fire-and-forget report must not ride behind the
+  // runner state machine. It reports on presence's own already-armed tick (D-053), not this poll.
+  // One listener per service, ever; a service this window switched away from stays quiet here.
+  if (!next.listenerCount('update')) next.on('update', (s) => {
+    if (next !== usage) return;
+    presence?.setUsage(s); if (runner) runner.onUsageUpdate(); postUsage(s);
+  });
+  if (runner) runner.usageGate = next;
+  next.setConfig(usageConfig()); // settings may have moved while it sat idle; emits → repaint
+  next.start();
+}
+
 function ensureRunner() {
   const stallMs = vscode.workspace.getConfiguration('planRunner').get('stallNotifySeconds', 0) * 1000;
   if (runner) { runner.project = project(); runner.finalizeMs = usageConfig().finalizeSec * 1000; runner.stallMs = stallMs; return runner; } // pick up edits
   const p = project();
   if (!p) return null;
-  runner = new Runner(p);
+  runner = new Runner(p, { usageGate: usage }); // S08: crossing the threshold pauses/resumes the loop
   runner.finalizeMs = usageConfig().finalizeSec * 1000; // settle window between steps (S: finalizeQuietSeconds)
   runner.stallMs = stallMs; // mid-turn stall watchdog (S: stallNotifySeconds; 0 = off) — P09-S05
-  runner.usageGate = usage; // S08: crossing the threshold pauses/resumes the loop
   runner.on('status', (s) => {
     post({ kind: 'status', ...s });
     if (s.step) runningStep = s.step;                                    // running/finalizing/needs-you carry the step
@@ -468,11 +488,9 @@ async function onMessage(m) {
       sendConfig(); // repopulate all four dropdowns for the new engine
       seedModels(); // switched to Claude with an empty cache → seed the versioned catalog (P10)
       notifyIfAutoReviewGated(); // explain the missing auto/acceptEdits on an old Codex CLI
-      // Swap the usage SOURCE to the new engine's (P16-S08) — it drops the old account's readings
-      // so the panel can't paint Claude's numbers as Codex's, and re-arms the poll on the new one.
-      // Per-window: never touches another window's poller.
-      usage.setEngine(state.engine);
-      postUsage(usage.snapshot());
+      // Swap to the new engine's own service (P30-S03) — the panel can't paint Claude's numbers
+      // as Codex's: they live on different instances. Never touches another window's poller.
+      useUsage(state.engine);
       break;
     }
     case 'setModel': {
@@ -631,13 +649,7 @@ function activate(context) {
 
   // Account-wide usage poller, seeded from application-scoped §Config (D-004). The SOURCE is
   // picked by engine at construction (P16-S08) — Claude polls `/usage`, Codex reads its rollout.
-  usage = new UsageService({ ...usageConfig(), engine: state.engine });
-  // Presence FIRST, then the gate, then the repaint. onUsageUpdate() can run _runNext()/_pause()
-  // — the whole step machine — and postUsage() touches the webview; a throw in either used to
-  // starve the reading that trails them, and a fire-and-forget report must not ride behind the
-  // runner state machine. It reports on presence's own already-armed tick (D-053), not this poll.
-  usage.on('update', (s) => { presence?.setUsage(s); if (runner) runner.onUsageUpdate(); postUsage(s); });
-  usage.start(); // both engines have a source now (P16-S08) — the fetcher above is the difference
+  useUsage(state.engine);
 
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusItem.command = 'planRunner.toggle';
@@ -675,6 +687,6 @@ function activate(context) {
   );
 }
 
-function deactivate() { runner?.abort(); usage?.stop(); presence?.stop(); } // shutdown = immediate teardown
+function deactivate() { runner?.abort(); stopUsage(); presence?.stop(); } // shutdown = immediate teardown
 
 module.exports = { activate, deactivate };

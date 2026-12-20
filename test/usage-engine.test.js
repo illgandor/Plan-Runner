@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { UsageService, fetcherFor, defaultFetch } = require('../src/usage');
+const { UsageService, fetcherFor, defaultFetch, usageFor, stopUsage } = require('../src/usage');
 const { codexFetch } = require('../src/codex-usage');
 const { Runner } = require('../src/runner');
 
@@ -70,27 +70,36 @@ test('a machine that has never run Codex reads unknown, never 0%', async () => {
   assert.strictEqual(svc.isOverThreshold(), false, 'no reading never pauses anything');
 });
 
-test('switching engine swaps the source and drops the other account s readings', async () => {
-  const svc = new UsageService({ fetch: () => Promise.resolve({ session: 82, week: 77 }) });
-  await svc._tick(); svc.stop();
-  assert.strictEqual(svc.snapshot().session, 82, 'a good Claude reading is on screen');
-
-  svc.setEngine('codex');
-  svc.stop();                                  // setEngine re-arms the poll; don't let it run here
-  assert.strictEqual(svc.fetch, codexFetch, 'the source is now the Codex reader');
-  const s = svc.snapshot();
-  assert.deepStrictEqual([s.session, s.week, s.max, s.checked], [null, null, null, null],
-    'Claude s 82% must never be painted as Codex s — the anti-flicker rule does not cross accounts');
+// P30-S03: usage is account-wide — one service per engine, shared by every runner of it. The old
+// setEngine() swap is gone: an instance never changes engine, so readings can never cross accounts.
+test('two runners on the same engine share one UsageService; the engines never share one', () => {
+  stopUsage();
+  try {
+    const a = new Runner(tempProject('P30-S03', 'claude'), { usageGate: usageFor('claude') });
+    const b = new Runner(tempProject('P30-S03', 'claude'), { usageGate: usageFor('claude', { threshold: 50 }) });
+    assert.strictEqual(a.usageGate, b.usageGate, 'one instance per engine, not per runner or window');
+    assert.strictEqual(a.usageGate.threshold, 90, 'config applies on first use only');
+    assert.strictEqual(usageFor(undefined), a.usageGate, 'unset engine is Claude');
+    const codex = usageFor('codex');
+    assert.notStrictEqual(codex, a.usageGate, 'Codex gets its own instance (D-074)');
+    assert.deepStrictEqual([codex.engine, codex.fetch], ['codex', codexFetch]);
+    assert.strictEqual('setEngine' in codex, false, 'an instance can no longer switch engine');
+  } finally { stopUsage(); }
 });
 
-test('switching to the engine already selected keeps the reading', async () => {
-  const svc = new UsageService({ fetch: () => Promise.resolve({ session: 82, week: 77 }) });
-  await svc._tick(); svc.stop();
-  const fetch = svc.fetch;
-
-  svc.setEngine('claude'); svc.stop();         // a repaint-driven no-op, not a real switch
-  assert.strictEqual(svc.fetch, fetch, 'the installed fetcher is untouched');
-  assert.strictEqual(svc.snapshot().session, 82, 'and a good reading survives it');
+test('a Codex runner never reads the Claude gate', () => {
+  stopUsage();
+  try {
+    const claude = usageFor('claude', { threshold: 90 });
+    claude.session = 99;                                   // Claude's account is over its limit
+    const cr = new Runner(tempProject('P30-S03', 'claude'), { usageGate: usageFor('claude') });
+    const xr = new Runner(tempProject('P30-S03', 'codex'), { usageGate: usageFor('codex') });
+    assert.strictEqual(cr._over(), true, 'the Claude run is held by Claude s meter');
+    assert.strictEqual(xr._over(), false, 'the Codex run is not — its gate has no reading');
+    xr._recordUsageEvent({ rateLimitType: 'five_hour', status: 'rejected' });
+    assert.strictEqual(claude.events.session, undefined, 'a Codex event never lands on Claude s meter');
+    assert.strictEqual(xr._over(), true, 'it lands on Codex s own');
+  } finally { stopUsage(); }
 });
 
 // The engine is tracked by NAME, not inferred from whichever function is installed — otherwise a
