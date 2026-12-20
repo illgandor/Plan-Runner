@@ -55,7 +55,8 @@ test('a recorded event stream replays to the same rendered sequence, deltas coll
     { kind: 'presence', peers: [] }, { kind: 'lanes', lanes: [] }, { kind: 'agentAnswer', text: 'yes' },
     { kind: 'step-done', from: 'P01-S02', to: 'P01-S03' }, { kind: 'done', state: 'stopped' },
     { kind: 'status', state: 'idle' }, { kind: 'usage', session: 4 },
-    { kind: 'form', form: 'attach' }, { kind: '__reload' }, { kind: 'mcp', servers: [] },
+    { kind: 'form', form: 'attach' }, { answer: 'form:attach' }, // an answered form (S16) is gone
+    { kind: '__reload' }, { kind: 'mcp', servers: [] },
   ];
   const rb = createReplay();
   for (const it of live) if (it.answer) rb.answer(it.answer); else rb.add(it);
@@ -68,7 +69,7 @@ test('a recorded event stream replays to the same rendered sequence, deltas coll
   assert.strictEqual(deltas(live, 'text-delta'), 16);
   assert.strictEqual(deltas(out, 'text-delta'), 2, 'each open block replays as ONE text-delta');
   assert.strictEqual(deltas(out, 'thinking'), 1);
-  assert.ok(!out.some((x) => ['form', '__reload', 'mcp'].includes(x.kind)), 'one-page answers never replay');
+  assert.ok(!out.some((x) => ['form', '__reload', 'mcp'].includes(x.kind)), 'one-page answers and answered forms never replay');
   assert.ok(!out.some((x) => x.kind === 'paused'), 'a finished run replays no pause badge');
 });
 

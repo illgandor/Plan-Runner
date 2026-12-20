@@ -46,3 +46,24 @@ html.light {
   --vscode-charts-blue: #1a85ff;
   --vscode-diffEditor-insertedTextBackground: rgba(46, 160, 67, .18);
 }
+
+/* forms.js (S16): the worker's dialogs as an in-panel overlay, and the read-only MCP config. */
+.orca-overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .45); }
+.orca-form { width: min(420px, calc(100% - 24px)); padding: 12px; border-radius: 8px;
+  background: var(--vscode-editorWidget-background); color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-focusBorder); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
+.orca-form-title { font-weight: 600; margin-bottom: 6px; }
+.orca-form-text { margin: 0 0 8px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; }
+.orca-form-field { display: block; font-size: 12px; margin: 6px 0; }
+.orca-form-field input { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 4px 6px;
+  font: inherit; border-radius: 4px; background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); }
+.orca-form-error { min-height: 1em; margin: 4px 0; font-size: 12px; color: var(--vscode-errorForeground); }
+.orca-form-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.orca-form-actions button { font: inherit; padding: 3px 10px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.orca-form-actions button.primary { background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground); border-color: transparent; }
+.orca-mcp-config { margin: 0; max-height: 180px; overflow: auto; font-size: 11px; white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family, monospace); }

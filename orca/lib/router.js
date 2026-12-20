@@ -3,12 +3,17 @@
 // onMessage — the same behaviour, re-expressed for Orca: per-project state from projects.js,
 // settings through `settings.get/set`, files through `editor.open` with a WORKSPACE-RELATIVE path,
 // MCP CLIs through `terminal.create`. A case that needs a native dialog on VS Code answers with a
-// form request ({ kind: 'form', form }, S16 renders it); a research-20 gap answers with an info line.
+// form request ({ kind: 'form', form }); panel/forms.js renders it and answers with a `msg` of type
+// form, which `forms` below handles (S16). A research-20 gap answers with an info line.
 // The test (test/orca-router.test.js) fails if extension.js gains a case this table lacks.
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { guard } = require('./guard');
 const { writeChunk } = require('./attach');
 const { createSettings } = require('./settings');
+const { formId } = require('./replay');
+const { validate } = require('../panel/forms');
 
 const ENGINES = ['claude', 'codex'];
 
@@ -19,6 +24,12 @@ function defaults() {
     mcp: require('../../src/mcp'),
     skills: require('../../src/skills'),
     isMasterPlan: require('../../src/progress').isMasterPlan,
+    isLaned: require('../../src/progress').isLaned,
+    laneNames: (p) => { // the NEXT[<lane>]: names, so the lane form can list them
+      try { return require('../../src/lanes').laneNames(fs.readFileSync(require('../../src/progress').progressPath(p), 'utf8')); }
+      catch { return []; }
+    },
+    claims: require('../../src/claims'),
     readPointer: require('../../src/progress').readPointer,
     findCodex: require('../../src/codex-path').findCodex,
     answerAsk: require('../../src/agent-ask').answerAsk,
@@ -121,8 +132,11 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       d.engine.provider(eng).stop(p);
       return info('MCP: session reset — reconnects on the next run.');
     }
-    if (m.action === 'open') // research 20 gap 3: the file is outside every workspace
-      return info('MCP config: Orca cannot open a file outside the workspace (research 20 gap 3) — run `claude mcp list` in a terminal.');
+    if (m.action === 'open') { // research 20 gap 3: outside every workspace → shown read-only in the popover
+      const { file, text } = d.mcp.configView(eng);
+      if (text == null) return info(`No ${path.basename(file)} yet — Add a server first.`);
+      return post({ kind: 'mcpConfig', engine: eng, file, text });
+    }
     if (!['add', 'remove', 'get'].includes(m.action) || (m.action !== 'add' && !m.server)) return;
     const arg = d.mcp.serverArg(m.action, m.server);
     if (arg == null) return info(`Refusing MCP server name "${m.server}" — unexpected characters.`);
@@ -157,6 +171,12 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       }
       // VS Code's "Turn On & Start" warning button has no worker dialog on Orca → an in-panel form.
       if (!rec.state.enabled) return post({ kind: 'form', form: 'turnOnAndStart', text: 'Plan Runner is Off for this workspace.' });
+      // Lane guard (research 24 §5): a laned project with no name asks first, instead of a refused start.
+      if (!running(p) && d.isLaned(p) && !String(settings.get('presenceName') || '').trim()) {
+        const lanes = d.laneNames(p);
+        return post({ kind: 'form', form: 'laneName', text: 'This project has more than one driver (NEXT[<lane>]: '
+          + `pointers) — name your lane before starting.${lanes.length ? ` Lanes: ${lanes.join(', ')}.` : ''}` });
+      }
       if (!running(p)) rec.replay.reset(); // a new run starts a new transcript (research 24 §2)
       info(`Starting — NEXT: ${d.readPointer(p, '')}`);
       projects.runnerFor(p)?.start();
@@ -239,7 +259,59 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     mcpAction(p, m) { if (p) return mcpAction(p, projects.record(p), m); },
   };
 
+  // INV-8 on Orca: the human types the step and the reason, sees the holder, then confirms. The
+  // holder (and its sha, the lease) is kept HERE between the two forms — never round-tripped.
+  const breaks = new Map(); // project path → { step, reason, h }
+  async function breakAsk(p, m) {
+    const why = validate('breakClaim', m);
+    if (why) return post({ kind: 'form', form: 'breakClaim', text: why });
+    const step = String(m.step).trim(), reason = String(m.reason).trim();
+    const h = await d.claims.holder(p, step);
+    if (!h) return info(`No claim on ${step} — nothing to break.`);
+    breaks.set(p, { step, reason, h });
+    const lane = projects.project(projects.record(p)).lane;
+    post({ kind: 'form', form: 'breakClaimConfirm', text: `Break the claim on ${step}? Held by ${held(h)}. `
+      + `It will be reattributed to you (${lane || 'no lane set'}) with your reason: ${reason}` });
+  }
+  const held = (h) => `${h.driver || '(unknown)'} on ${h.host || '(unknown)'} since ${h.ts || '(unknown)'}`;
+  async function breakConfirm(p) {
+    const b = breaks.get(p);
+    breaks.delete(p);
+    if (!b) return;
+    const { step, reason, h } = b;
+    const res = await d.claims.breakClaim(p, { step, driver: projects.project(projects.record(p)).lane,
+      host: os.hostname(), reason }, h.sha);
+    const msg = res.verdict === 'taken'
+      ? `Broke the claim on ${step} (was ${held(h)}) — you hold it now. Reason: ${reason}`
+      : `Did not break ${step} — ${res.verdict}. ${res.detail || ''}`.trim();
+    notify(msg); info(msg);
+  }
+
+  // A form's answer (panel/forms.js → `msg` { type: 'form', form, cancelled?, …fields }). Each
+  // handler re-validates: the panel is the convenience, the worker is the check.
+  const forms = {
+    turnOnAndStart(p) { projects.setEnabled(p, true); return handlers.start(p); },
+    async laneName(p, m) {
+      const why = validate('laneName', m);
+      if (why) return post({ kind: 'form', form: 'laneName', text: why });
+      await settings.set('presenceName', String(m.name).trim());
+      return handlers.start(p);
+    },
+    breakClaim: breakAsk,
+    breakClaimConfirm: breakConfirm,
+    async presenceToken(p, m) { if (!validate('presenceToken', m)) await settings.setToken(String(m.token).trim()); },
+    attach() {}, // the panel opened the picker itself; nothing to do here
+  };
+  async function answerForm(p, m) {
+    const name = String(m.form || '');
+    if (p) projects.record(p).replay.answer(formId(name));
+    if (m.cancelled) { if (name === 'breakClaimConfirm') breaks.delete(p); return; }
+    if (!Object.hasOwn(forms, name) || (!p && name !== 'presenceToken')) return; // the token is account-wide
+    await forms[name](p, m);
+  }
+
   async function route(p, m) {
+    if (m && m.type === 'form') return answerForm(p, m);
     const h = m && Object.hasOwn(handlers, m.type) ? handlers[m.type] : null;
     if (h) await h(p, m);
   }
@@ -278,7 +350,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     orca.panels.handle('attach.chunk', guard(attachChunk, 'attach.chunk', log));
   }
 
-  return { route, register, handlers, commands, attachChunk, sendConfig };
+  return { route, register, handlers, commands, forms, attachChunk, sendConfig };
 }
 
 module.exports = { createRouter, installSkills };

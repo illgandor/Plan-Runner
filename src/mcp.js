@@ -71,11 +71,25 @@ function runCli(engine, subcmd, server) {
   term.show(); term.sendText('claude mcp ' + arg);
 }
 
+const configPath = (engine) => (engine === 'codex' ? codexConfigPath() : claudeConfigPath());
+
 // Open the active engine's MCP config file (or say it doesn't exist yet).
 function openConfig(engine) {
-  const p = engine === 'codex' ? codexConfigPath() : claudeConfigPath();
+  const p = configPath(engine);
   if (readText(p) == null) vscode().window.showInformationMessage(`No ${path.basename(p)} yet — Add a server first.`);
   else vscode().window.showTextDocument(vscode().Uri.file(p));
 }
 
-module.exports = { listServers, listCodexServers, servers, runCli, serverArg, openConfig };
+// Orca's read-only view of the same file (P30-S16): Orca cannot open a file outside the workspace.
+// ~/.claude.json also holds every project's history, so only its mcpServers part is shown.
+// → { file, text }; text null = no file yet.
+function configView(engine) {
+  const file = configPath(engine);
+  const raw = readText(file);
+  if (raw == null || engine === 'codex') return { file, text: raw };
+  let mcpServers = {};
+  try { mcpServers = JSON.parse(raw).mcpServers || {}; } catch { return { file, text: '(could not parse — not valid JSON)' }; }
+  return { file, text: JSON.stringify({ mcpServers }, null, 2) };
+}
+
+module.exports = { listServers, listCodexServers, servers, runCli, serverArg, openConfig, configView };

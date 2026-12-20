@@ -116,10 +116,12 @@ test('plain chat maps the Claude default to opus[1m] + high, like VS Code', asyn
   assert.strictEqual(r.chats[0].id, A);
 });
 
-test('MCP: open is a named gap, add runs in an Orca terminal in the workspace', async () => {
+test('MCP: open is shown read-only in the popover (S16), add runs in an Orca terminal in the workspace', async () => {
   const r = await rig();
   await r.router.route(A, { type: 'mcpAction', action: 'open' });
-  assert.match(r.posts.at(-1).text, /gap/);
+  const shown = r.posts.at(-1); // this machine's ~/.claude.json, or none (CI)
+  assert.ok(shown.kind === 'mcpConfig' || /\.claude\.json yet/.test(shown.text), JSON.stringify(shown).slice(0, 200));
+  assert.ok(!r.calls.some(([m]) => m === 'editor.open'), 'never an editor: the file is outside every workspace');
   await r.router.route(A, { type: 'mcpAction', action: 'add' });
   await r.router.route(A, { type: 'mcpAction', action: 'remove', server: 'bad;rm' });
   assert.deepStrictEqual(r.calls.filter(([m]) => m === 'terminal.create').map(([, p]) => p),

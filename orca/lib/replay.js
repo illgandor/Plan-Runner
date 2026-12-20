@@ -14,6 +14,8 @@ const TRIMMED = { kind: 'info', text: '(earlier output trimmed)' };
 
 const size = (item) => Buffer.byteLength(JSON.stringify(item));
 const rid = (item) => item.payload && item.payload.requestId;
+// A worker form (S16) waits like a card: pending under `form:<name>` until the panel answers it.
+const formId = (name) => `form:${name}`;
 
 // `seed` = session.pending(id): the cards already open when this buffer was made.
 function createReplay({ seed = [] } = {}) {
@@ -21,7 +23,7 @@ function createReplay({ seed = [] } = {}) {
   let log = [];              // [{ item, bytes }]
   let bytes = 0;
   let trimmed = false;
-  const pending = new Map(); // requestId → request item
+  const pending = new Map(); // requestId (or formId) → request item
   for (const e of seed) pending.set(rid(e), e);
 
   function reset() { log = []; bytes = 0; trimmed = false; }
@@ -46,14 +48,15 @@ function createReplay({ seed = [] } = {}) {
     }
     const k = item.kind;
     if (k === 'paused' || k === 'resumed') return void snap.set('pause', item);
+    if (k === 'form') return void pending.set(formId(item.form), item); // one per name: a re-ask replaces it
     if (SNAPSHOT.includes(k)) return void snap.set(k, item);
-    if (!LOGGED.has(k)) return; // form, mcp, attached, __reload: answers to one page, never replayed
+    if (!LOGGED.has(k)) return; // mcp, mcpConfig, attached, __reload: answers to one page, never replayed
     if (k === 'step-started') reset();
     if (k === 'done') snap.delete('pause');
     push(item);
   }
 
-  // The panel answered a card: it removed the card itself, so it leaves the log too.
+  // The panel answered a card (or a form, by formId): it removed it itself, so it leaves the log too.
   function answer(requestId) {
     if (!pending.delete(requestId)) return;
     const i = log.findIndex((e) => e.item.channel && REQUESTS.has(e.item.channel) && rid(e.item) === requestId);
@@ -71,4 +74,4 @@ function createReplay({ seed = [] } = {}) {
   return { add, answer, reset, items, stats: () => ({ entries: log.length, bytes, pending: pending.size, trimmed }) };
 }
 
-module.exports = { createReplay, MAX_BYTES, MAX_ENTRIES };
+module.exports = { createReplay, formId, MAX_BYTES, MAX_ENTRIES };
