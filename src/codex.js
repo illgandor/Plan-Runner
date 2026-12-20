@@ -10,6 +10,7 @@ const session = require('./session'); // reuse the shared panel sink (extension 
 // SIGINT doesn't reliably kill codex.exe or its child tree on Windows (hung turns pile up),
 // so every kill here is kill.js's tree-kill (POSIX: SIGKILL).
 const { killChild } = require('./kill');
+const { logRejection } = require('./rejections');
 
 // ── Pure mapper (the tested core) ───────────────────────────────────────────────
 // mapCodexEvent(evt) → zero+ thin UI events. Same event vocabulary as session.mapMessage:
@@ -337,7 +338,7 @@ function chat({ id, cwd, prompt, options = {} }, hooks = {}) {
 function interrupt(id) {
   const e = live.get(id);
   // aborted → the close handler emits no bogus "codex exited"; the thread id persists for resume.
-  if (e && e.child) { e.aborted = true; killChild(e.child); }
+  if (e && e.child) { e.aborted = true; killChild(e.child).catch(logRejection('codex.interrupt')); }
 }
 
 // Teardown between steps: kill the turn AND drop the thread id so the next step starts fresh.

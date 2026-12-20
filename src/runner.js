@@ -25,6 +25,7 @@ const { readPointer, isLaned, rosterDrivers, progressPath } = require('./progres
 const session = require('./session');
 const engine = require('./engine');
 const adaptive = require('./adaptive');
+const { logRejection } = require('./rejections');
 
 // Handoff guard between steps: a step is only closed out if its work is COMMITTED and (when
 // there's an upstream) PUSHED — the next-step skill does both at close-out. If the tree is
@@ -477,10 +478,17 @@ class Runner extends EventEmitter {
     return d || 'account usage at/above threshold';
   }
 
+  // The loop's three async entries never reject (P30-S05): start(), the hold/finalize timers,
+  // setImmediate, answer() and the usage listener all fire them and walk away, and on Orca one
+  // unhandled rejection kills every project's run. Each wraps its body in one logged catch.
+  _runNext() { return this._runNextAsync().catch(logRejection('runner._runNext')); }
+  _runStep(stepId, report) { return this._runStepAsync(stepId, report).catch(logRejection('runner._runStep')); }
+  _advance(stepId, gen) { return this._advanceAsync(stepId, gen).catch(logRejection('runner._advance')); }
+
   // Async since P30-S04 (git and claims are network calls). `gen` is the stale-callback guard every
   // other async edge uses: a stop/abort during an await bumps it in _finish, so the loop that resumes
   // after the await must not start anything.
-  async _runNext() {
+  async _runNextAsync() {
     const gen = this._gen;
     if (this.stopRequested) return this._finish('idle', 'Stopped');
     if (this.stepsRun >= MAX_STEPS) return this._finish('idle', 'Hit step cap — restart to continue');
@@ -652,7 +660,7 @@ class Runner extends EventEmitter {
 
   // `report` = the owner's answer to an owner-step hold (§Owner steps); it rides every session of
   // this start, retries included.
-  async _runStep(stepId, report = null) {
+  async _runStepAsync(stepId, report = null) {
     this._ownerReport = report ? `\n\nThe owner's report for ${adaptive.leadingStepId(stepId)}: ${report}` : '';
     this.needsYou = false;
     this.paused = false;
@@ -991,7 +999,7 @@ ${this._lastText}`);
     this._finalizeTimer = setTimeout(() => this._advance(stepId, gen), this._finalizeWindowMs);
   }
   // Quiet window elapsed (or disabled): teardown for a fresh context, then run the next step.
-  async _advance(stepId, gen) {
+  async _advanceAsync(stepId, gen) {
     if (gen !== this._gen) return; // torn down / stopped mid-window
     this.finalizing = false; // first, as before P30-S04: a late message must not re-arm a second _advance
     // Handoff guard: never advance past a step whose work isn't committed + pushed. The

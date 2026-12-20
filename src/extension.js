@@ -17,6 +17,7 @@ const { usageFor, stopUsage, resetText } = require('./usage');
 const { startPresence, runState, claimStep } = require('./presence');
 const { laneRefresher, planText, LANE_REFRESH_MS } = require('./lanes');
 const { answerAsk } = require('./agent-ask');
+const { logRejection } = require('./rejections');
 
 // Capability lists live in engine.js (single source of truth). caps() gives the SELECTED
 // engine's models/efforts/permissionModes so the dropdowns and validation re-skin per engine.
@@ -190,7 +191,7 @@ function refreshLanes() {
     updateStatusBar();
     postSplash(p);
     syncPresence(); // P28-S11: hands the count to the loop; the next beat carries it
-  });
+  }).catch(logRejection('extension.refreshLanes')); // the read never rejects; this callback can
 }
 
 // Take a stuck claim off the other driver — a COMMAND, never a runner branch (research 03
@@ -458,7 +459,7 @@ async function onMessage(m) {
       break;
     }
     case 'askAgent':   // P27-S04 (§Agent ask, D-120): a separate one-shot query — never the runner, run or not
-      answerAsk(m, p && p.path, post);
+      answerAsk(m, p && p.path, post).catch(logRejection('extension.answerAsk'));
       break;
     case 'permission':
       session.resolvePermission({ requestId: m.requestId, decision: m.decision });
@@ -579,7 +580,7 @@ class ChatViewProvider {
         onInitModel(evt.payload.msg.model);
       post(evt);
     });
-    v.webview.onDidReceiveMessage(onMessage);
+    v.webview.onDidReceiveMessage((m) => onMessage(m).catch(logRejection(`extension.onMessage ${m && m.type}`)));
     // Presence timers exist only while the panel is visible (D-043): hiding it stops them.
     v.onDidChangeVisibility(syncPresence);
     syncPresence();

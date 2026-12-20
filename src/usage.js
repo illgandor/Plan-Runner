@@ -11,6 +11,7 @@ const os = require('os');
 const { findClaude } = require('./claude-path');
 const { codexFetch } = require('./codex-usage');
 const { killChild } = require('./kill');
+const { logRejection } = require('./rejections');
 
 const SESSION_RE = /Current session:\s*(\d+)%/;
 const WEEK_RE = /Current week \(all models\):\s*(\d+)%/;
@@ -208,7 +209,7 @@ function defaultFetch({ timeoutMs = FETCH_TIMEOUT_MS, spawnFn = spawn, claudePat
     try { p = spawnFn(command, args, { ...options, cwd: os.homedir(), env: pollEnv() }); }
     catch (e) { return finish({ error: e.message }); }
     timer = setTimeout(() => {
-      void killChild(p); // the whole tree: a wedged claude may hold children (kill.js)
+      killChild(p).catch(logRejection('usage.defaultFetch timeout kill')); // the whole tree: a wedged claude may hold children (kill.js)
       finish({ error: `no answer from \`claude -p /usage\` in ${Math.round(timeoutMs / 1000)}s` });
     }, timeoutMs);
     p.stdout.on('data', (d) => { out += d; });
@@ -287,7 +288,11 @@ class UsageService extends EventEmitter {
   start() { this.stopped = false; if (this._timer == null && !this._inFlight) this._tick(); }
   stop() { this.stopped = true; clearTimeout(this._timer); this._timer = null; }
 
-  async _tick() {
+  // Never rejects (P30-S05): start() and the re-arm timer fire it and walk away, and the 'update'
+  // listeners it calls run the whole step machine — a throw there would otherwise float.
+  _tick() { return this._tickAsync().catch(logRejection('usage._tick')); }
+
+  async _tickAsync() {
     this.stopped = false; // a fresh tick (start or self-reschedule) is live until stop() says otherwise
     this._inFlight = true;
     // A fetch() that REJECTS would otherwise escape here, leaving _inFlight stuck true — start()

@@ -7,6 +7,7 @@ const { ALLOWED_TOOLS } = require('./constants');
 const { findClaude } = require('./claude-path');
 const { spawn } = require('child_process');
 const { killChild } = require('./kill');
+const { logRejection } = require('./rejections');
 
 // Shown once when no claude binary resolves (env/PATH/bundle all absent) — never start a
 // session we can't run (D-019). One-time PER PROJECT id (P30-S01): a missing install doesn't spam
@@ -364,7 +365,7 @@ function start({ id, cwd, prompt, options }, hooks = {}) {
       if (sessions.get(id) === entry) sessions.delete(id);
       hooks.onDone && hooks.onDone();
     }
-  })();
+  })().catch(logRejection('session.start')); // onDone runs the runner's turn-end — a throw there floats
   return entry;
 }
 
