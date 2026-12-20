@@ -6,6 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { execFileSync, spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import { findClaude } from '../../../src/claude-path.js';
 import { sdkOptions, getQuery } from '../../../src/session.js';
 import { defaultFetch } from '../../../src/usage.js';
@@ -48,10 +49,10 @@ const envSnap = () => Object.fromEntries(Object.entries(process.env)
 
 // Wrap a probe so a throw comes back as evidence instead of an opaque request failure.
 function probe(orca, name, question, fn) {
-  orca.panels.handle(`probe.${name}`, async () => {
+  orca.panels.handle(`probe.${name}`, async (input) => {
     const t0 = Date.now();
     try {
-      const { ok, evidence } = await fn();
+      const { ok, evidence } = await fn(input);
       return { ok, question, evidence, runtime: runtime(), ms: Date.now() - t0 };
     } catch (e) {
       return { ok: false, question, evidence: { error: String(e?.stack || e) }, runtime: runtime(), ms: Date.now() - t0 };
@@ -145,8 +146,146 @@ export async function deactivate() {
   for (;;) { await sleep(100); rec.graceMs = Date.now() - t0; writeJson(tmp('deactivate'), rec); }
 }
 
+// ---- P29-S10: panel posts (Q4) and host calls (Q5) ----
+// Flood state lives in memory: a flood outlives its request (max 120 s), the panel reports what it
+// received via panel.report, and probe.panelReport joins the two.
+const flood = {};       // phase -> { rate, kb, seconds, sent, startedAt, endedAt }
+let panelLast = null;   // the panel's latest panel.report input
+const holds = [];       // panel.hold records: { panel, openedAt, endedAt, how }
+
+function startFlood(orca, { phase, rate, seconds, kb }) {
+  const pad = 'x'.repeat(kb * 1024);
+  const f = flood[phase] = { rate, kb, seconds, sent: 0, startedAt: Date.now(), endedAt: null };
+  const perTick = rate / 10; // a tick every 100 ms; fractional rates accumulate
+  let owed = 0;
+  const t = setInterval(() => {
+    owed += perTick;
+    for (; owed >= 1; owed -= 1) orca.panels.post('batch', { phase, seq: f.sent++, t: Date.now(), pad });
+    if (Date.now() - f.startedAt >= seconds * 1000) { clearInterval(t); f.endedAt = Date.now(); }
+  }, 100);
+}
+
+// A real SDK turn with partial messages on; counts text_delta events per whole second. Not posted.
+async function deltaRate() {
+  const query = await getQuery();
+  const o = { ...sdkOptions(os.homedir(), { permissionMode: 'default' }), maxTurns: 1, includePartialMessages: true };
+  const t0 = Date.now();
+  const perSec = new Map();
+  let deltas = 0, chars = 0, first = null, last = null, model = null;
+  for await (const m of query({ prompt: 'Write about 400 words on the history of lighthouses. Use no tools.', options: o })) {
+    if (m.type === 'system' && m.subtype === 'init') model = m.model;
+    const ev = m.type === 'stream_event' ? m.event : null;
+    if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+      const now = Date.now();
+      first ??= now; last = now; deltas += 1; chars += ev.delta.text.length;
+      const s = Math.floor((now - t0) / 1000);
+      perSec.set(s, (perSec.get(s) || 0) + 1);
+    }
+  }
+  const streamSec = first && last > first ? (last - first) / 1000 : null;
+  return { model, deltas, chars, streamSec, meanPerSec: streamSec && +(deltas / streamSec).toFixed(1),
+    peakPerSec: Math.max(0, ...perSec.values()), charsPerDelta: deltas && +(chars / deltas).toFixed(1),
+    perSecond: Object.fromEntries(perSec), msTotal: Date.now() - t0 };
+}
+
+// Each host call's result or error, never a throw: the verdict is the whole table.
+async function attempt(fn) {
+  try { return { ok: true, result: (await fn()) ?? null }; } catch (e) {
+    return { ok: false, error: { code: e?.code ?? null, message: String(e?.message || e) } };
+  }
+}
+
+async function hostCalls(orca) {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const r = {};
+  r['workspace.list'] = await attempt(() => orca.host.call('workspace.list', {}));
+  const rows = r['workspace.list'].result?.workspaces || [];
+  const norm = (p) => String(p || '').replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+  const ws = rows.find((w) => norm(w.path) === norm(repo));
+  r.repo = { repo, workspaceId: ws?.id ?? null, rows: rows.length };
+  if (r['workspace.list'].ok) r['workspace.list'] = { ok: true, result: { rows: rows.length } };
+  r['notifications.show'] = await attempt(() => orca.host.call('notifications.show',
+    { title: 'Plan Runner spike', body: 'P29-S10 probe.hostCalls' }));
+  r['editor.open'] = await attempt(() => orca.host.call('editor.open', { workspaceId: ws?.id, path: 'README.md' }));
+  r['editor.open (absolute)'] = await attempt(() => orca.host.call('editor.open',
+    { workspaceId: ws?.id, path: path.join(repo, 'README.md') }));
+  r['terminal.create'] = await attempt(() => orca.host.call('terminal.create',
+    { workspaceId: ws?.id, title: 'spike', command: 'echo spike' }));
+  const terminalId = r['terminal.create'].result?.terminalId;
+  if (terminalId) {
+    await sleep(3000);
+    r['terminal.read'] = await attempt(() => orca.host.call('terminal.read', { terminalId }));
+    const text = r['terminal.read'].result?.text;
+    if (typeof text === 'string') r['terminal.read'].result = { sawEcho: /(^|\n)spike\r?$/m.test(text), tail: text.slice(-300) };
+    r['terminal.close'] = await attempt(() => orca.host.call('terminal.close', { terminalId }));
+  }
+  r['statusBar.update'] = await attempt(() => orca.host.call('statusBar.update',
+    { id: 'spike', text: 'PR spike S10', tone: 'success', tooltip: 'P29-S10 probe.hostCalls' }));
+  const stamp = new Date().toISOString();
+  r['storage.set/get'] = await attempt(async () => {
+    await orca.storage.set('probe', { stamp }); const got = await orca.storage.get('probe');
+    await orca.storage.delete('probe'); return { roundTrip: got?.stamp === stamp, after: await orca.storage.get('probe') };
+  });
+  r['secrets.protection'] = await attempt(() => orca.host.call('secrets.protection', {}));
+  r['secrets.set/get'] = await attempt(async () => {
+    await orca.secrets.set('probe', stamp); const got = await orca.secrets.get('probe');
+    await orca.secrets.delete('probe'); return { roundTrip: got === stamp, after: await orca.secrets.get('probe') };
+  });
+  r['settings.get/set + onDidChange'] = await attempt(async () => {
+    const seen = [];
+    const sub = orca.settings.onDidChange((e) => seen.push(e));
+    const before = await orca.settings.get();
+    await orca.settings.set('probe', stamp);
+    const after = await orca.settings.get('probe');
+    await sleep(1000);
+    sub.dispose();
+    return { before, roundTrip: after === stamp, changeEvents: seen };
+  });
+  const ok = Object.entries(r).filter(([k]) => k !== 'repo' && k !== 'editor.open (absolute)').every(([, v]) => v.ok);
+  return { ok, evidence: r };
+}
+
 export default function activate(orca) {
   startHeartbeat();
+
+  // Panel-facing handlers (called by panel/index.html, not the CLI).
+  orca.panels.handle('panel.report', async (input) => { panelLast = { ...input, at: Date.now() }; return { ok: true }; });
+  orca.panels.handle('panel.hold', (input, { panel, signal }) => new Promise((resolve) => {
+    const h = { panel, openedAt: Date.now(), endedAt: null, how: null };
+    holds.push(h); if (holds.length > 20) holds.shift();
+    writeJson(tmp('holds'), { pid: process.pid, holds });
+    const end = (how) => {
+      if (h.endedAt) return; h.endedAt = Date.now(); h.how = how; writeJson(tmp('holds'), { pid: process.pid, holds }); resolve({ how });
+    };
+    signal.addEventListener('abort', () => end('aborted'));
+    setTimeout(() => end('timeout'), 110_000);
+  }));
+
+  probe(orca, 'flood', 'Q4', async (input) => {
+    const p = { phase: 'r10', rate: 10, seconds: 300, kb: 20, ...(input || {}) };
+    startFlood(orca, p);
+    return { ok: true, evidence: { started: p } };
+  });
+  probe(orca, 'bigPost', 'Q4', async () => {
+    for (const kib of [300, 250]) orca.panels.post('batch', { phase: 'big', seq: kib, t: Date.now(), pad: 'x'.repeat(kib * 1024 - 64) });
+    return { ok: true, evidence: { posted: ['300 KiB', '250 KiB'] } };
+  });
+  probe(orca, 'panelReport', 'Q4', async () => {
+    const phases = Object.fromEntries(Object.entries(flood).map(([k, f]) => {
+      const got = panelLast?.phases?.[k];
+      return [k, { ...f, delivered: got?.count ?? null, missing: got ? f.sent - got.count : null }];
+    }));
+    return { ok: !!panelLast && Object.values(phases).every((p) => p.rate > 20 || p.delivered === p.sent),
+      evidence: { workerPid: process.pid, phases, panel: panelLast } };
+  });
+  probe(orca, 'deltaRate', 'Q4', async () => {
+    const r = await deltaRate();
+    return { ok: r.deltas > 0, evidence: r };
+  });
+  probe(orca, 'panelClose', 'Q4', async () => ({ ok: true, evidence: { now: Date.now(), pid: process.pid, holds, file: readJson(tmp('holds')) } }));
+  probe(orca, 'sidebar', 'Q4', async () => ({ ok: true,
+    evidence: await attempt(() => orca.host.call('commands.run', { action: 'sidebar.right.toggle' })) }));
+  probe(orca, 'hostCalls', 'Q5', async () => hostCalls(orca));
 
   probe(orca, 'heartbeat', 'Q2', async () => {
     const hb = readJson(tmp('heartbeat'));

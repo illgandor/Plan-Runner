@@ -5,11 +5,19 @@
   "name": "Plan Runner Spike",
   "version": "0.0.1",
   "description": "PLAN-29 throwaway: probes whether Plan Runner can run inside an Orca worker. Deleted by the port plan.",
-  "engines": { "orca": ">=1.4.300" },
+  "engines": {
+    "orca": ">=1.4.300"
+  },
   "pluginApi": 1,
   "main": "dist/main.mjs",
   "contributes": {
-    "statusBarItems": [{ "id": "spike", "text": "PR spike", "icon": "activity" }],
+    "statusBarItems": [
+      {
+        "id": "spike",
+        "text": "PR spike",
+        "icon": "activity"
+      }
+    ],
     "panels": [
       {
         "id": "spike",
@@ -17,16 +25,47 @@
         "icon": "plug",
         "entry": "panel/index.html",
         "whenHidden": "keep"
+      },
+      {
+        "id": "spike2",
+        "title": "Spike (no keep)",
+        "icon": "plug",
+        "entry": "panel/index.html"
+      }
+    ],
+    "settings": [
+      {
+        "key": "probe",
+        "title": "Spike probe value",
+        "type": "string",
+        "default": "unset"
       }
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "terminal:send" },
-    { "kind": "notifications:show" },
-    { "kind": "storage:own" },
-    { "kind": "settings:own" },
-    { "kind": "secrets:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "terminal:read"
+    }
   ]
 }
