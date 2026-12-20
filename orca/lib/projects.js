@@ -5,6 +5,7 @@
 // Focus never carries a path (research 22 H9): workspace.changed gives an id, workspace.list joins it.
 const path = require('path');
 const { guard } = require('./guard');
+const { createReplay } = require('./replay');
 
 // Runner events the panel renders, as VS Code's ensureRunner() posts them.
 const RUNNER_EVENTS = {
@@ -25,6 +26,7 @@ function createProjects({
   usageFor = require('../../src/usage').usageFor,
   makeRunner = (project, usageGate) => new (require('../../src/runner').Runner)(project, { usageGate }),
   // S15 hands this the real presence settings; until then an empty url keeps every loop dark (D-039).
+  pendingFor = (p) => require('../../src/session').pending(p), // cards open before the record existed
   makePresence = (rec) => require('../../src/presence').startPresence({ settings: { url: '', token: '', name: '' }, cwd: rec.path }),
   log = console.error,
 }) {
@@ -39,7 +41,7 @@ function createProjects({
     if (!rec) {
       rec = {
         path: p, name: path.basename(p), runner: null, presence: null,
-        replay: null, // S11 fills it
+        replay: createReplay({ seed: pendingFor(p) }),
         state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // S15 persists it
         workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
       };
@@ -48,8 +50,27 @@ function createProjects({
     return rec;
   }
 
-  // Worker → panel for ONE project: only the focused one posts. The rest run at full speed silently.
-  function postFor(p, item) { if (p && p === focused) post(item); }
+  // Worker → panel for ONE project: every item lands in that project's replay buffer, and only the
+  // focused one posts. The rest run at full speed silently. No project (nothing focused) → just post.
+  function postFor(p, item) {
+    if (p) record(p).replay.add(item);
+    if (p === focused) post(item);
+  }
+
+  // A freshly loaded page for `p` (S11): `fresh` items refresh the snapshot, then snapshot, log and
+  // the still-open cards go out through the batcher. Only the focused project's page asks.
+  function replay(p, fresh = []) {
+    const rb = record(p).replay;
+    for (const item of fresh) rb.add(item);
+    if (p === focused) for (const item of rb.items()) post(item);
+  }
+
+  // The panel answered a card (router permission/dialog): the session emits nothing for that. Every
+  // buffer is asked — a card seeded from session.pending never passed the sink, so `requests` lacks it.
+  function answered(requestId) {
+    requests.delete(requestId);
+    for (const rec of records.values()) rec.replay.answer(requestId);
+  }
 
   // The single sink (session.setSink — codex sends through session's sink too, so one covers both).
   function sink(evt) {
@@ -57,7 +78,7 @@ function createProjects({
     if (REQUESTS.has(evt.channel)) requests.set(pl.requestId, pl.id);
     let p = pl.id;
     if (evt.channel === 'session:request-cancelled') { p = p || requests.get(pl.requestId); requests.delete(pl.requestId); }
-    postFor(p, evt);
+    if (p) postFor(p, evt);
   }
 
   // The engine's account-wide meter (S03). One listener per service, fanned out to every project
@@ -163,7 +184,7 @@ function createProjects({
   }
 
   return {
-    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor, project, usage,
+    attach, refresh, onChanged, sink, record, runnerFor, setEnabled, opening, postFor, replay, answered, project, usage,
     records, workspaces, focused: () => focused,
   };
 }

@@ -36,13 +36,19 @@ export default function activate(orca) {
     ok: true, focused: projects.focused(), workspaces: projects.workspaces.size, records: projects.records.size,
   }), 'diag.projects'));
   // Panel → worker: every webview message arrives as one `msg` request (§5), routed for the
-  // focused project; the 5 manifest commands act on the focused project too.
-  const router = createRouter({ orca, projects, post: (item) => batcher.push(item), version: VERSION });
+  // focused project; the 5 manifest commands act on the focused project too. What the router posts
+  // lands in the focused project's replay buffer (S11); `send` is for what a reload re-derives.
+  const router = createRouter({ orca, projects, version: VERSION,
+    post: (item) => projects.postFor(projects.focused(), item), send: (item) => batcher.push(item) });
   orca.panels.handle('msg', guard(async (m) => { await router.route(projects.focused(), m); return { ok: true }; }, 'msg'));
   router.register();
   orca.panels.handle('diag.router', guard(async () => ({
     ok: true, cases: Object.keys(router.handlers).length, commands: Object.keys(router.commands).length,
   }), 'diag.router'));
+  orca.panels.handle('diag.replay', guard(async () => {
+    const p = projects.focused();
+    return { ok: true, focused: p, ...(p ? projects.record(p).replay.stats() : {}) };
+  }, 'diag.replay'));
 }
 
 // S17 fills this: stop every live session before the 2 s grace runs out (22 W7).

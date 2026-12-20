@@ -40,7 +40,8 @@ function installSkills(skills, force) {
   }
 }
 
-function createRouter({ orca, projects, post, version = '', log = console.error, ...over }) {
+// `post` records into the focused project's replay and posts; `send` only posts (main.mjs).
+function createRouter({ orca, projects, post, send = post, version = '', log = console.error, ...over }) {
   const d = { ...defaults(), ...over };
   const { SETTING_SPEC, clampSetting } = d.settingSpec;
   const call = (method, params) => orca.host.call(method, params);
@@ -69,27 +70,29 @@ function createRouter({ orca, projects, post, version = '', log = console.error,
     if (!c.permissionModes.some((pm) => pm.value === s.mode)) s.mode = c.permissionModes[0].value;
   }
 
-  async function sendConfig(rec) {
+  async function configItem(rec) {
     const c = caps(rec), s = rec.state, set = await settings();
-    post({ kind: 'config', enabled: s.enabled, engine: s.engine, model: s.model, effort: s.effort, mode: s.mode,
+    return { kind: 'config', enabled: s.enabled, engine: s.engine, model: s.model, effort: s.effort, mode: s.mode,
       version, engines: ENGINES, models: c.models, efforts: c.efforts, modes: c.permissionModes,
       defaultModelResolved: null, defaultEffort: s.engine === 'claude' ? 'high' : null,
       autoSkipQuestionSeconds: set.autoSkipQuestionSeconds ?? SETTING_SPEC.autoSkipQuestionSeconds.def,
-      finalizeQuietSeconds: set.finalizeQuietSeconds ?? SETTING_SPEC.finalizeQuietSeconds.def });
+      finalizeQuietSeconds: set.finalizeQuietSeconds ?? SETTING_SPEC.finalizeQuietSeconds.def };
   }
+  const sendConfig = async (rec) => post(await configItem(rec));
 
   // extension.js postUsage(): the frozen §Webview⇄host usage shape.
-  function postUsage(rec) {
+  function usageItem(rec) {
     const s = projects.usage(rec.state.engine).snapshot() || {};
     const r = rec.runner;
-    post({ kind: 'usage', engine: rec.state.engine, session: s.session, week: s.week,
+    return { kind: 'usage', engine: rec.state.engine, session: s.session, week: s.week,
       fable: s.fable, fableLabel: s.fableLabel, max: s.max, threshold: s.threshold,
       weekThreshold: s.weekThreshold, fableThreshold: s.fableThreshold,
       model: r && r.running ? r.gateModel() : projects.project(rec).model,
       paused: !!(r && r.paused), error: s.error, checked: s.checked,
       sessionResets: d.resetText(s.sessionResetsAt), weekResets: d.resetText(s.weekResetsAt),
-      divergence: s.divergence });
+      divergence: s.divergence };
   }
+  const postUsage = (rec) => post(usageItem(rec));
 
   async function postSettings() {
     const set = await settings();
@@ -98,8 +101,9 @@ function createRouter({ orca, projects, post, version = '', log = console.error,
     post({ kind: 'settings', values });
   }
 
-  function notifyIfAutoReviewGated(rec) {
-    if (rec.state.engine === 'codex' && caps(rec).autoReviewUnavailable) info(d.autoReviewMsg());
+  // `out` = post, or `send` on ready: re-said on every page load, so never kept in the replay log.
+  function notifyIfAutoReviewGated(rec, out = post) {
+    if (rec.state.engine === 'codex' && caps(rec).autoReviewUnavailable) out({ kind: 'info', text: d.autoReviewMsg() });
   }
 
   // P09-S12 on Orca: editor.open takes a workspace id and a path RELATIVE to it (research 20 §4).
@@ -137,15 +141,14 @@ function createRouter({ orca, projects, post, version = '', log = console.error,
 
   // One entry per `case` in extension.js onMessage. `p` = the focused project's path (or null).
   const handlers = {
+    // A page (re)loaded: fresh config/usage/opening refresh the snapshot, then the replay rebuilds
+    // the transcript and the cards still waiting (S11). Nothing focused → just the opening splash.
     async ready(p) {
-      if (p) {
-        const rec = projects.record(p);
-        await sendConfig(rec);
-        notifyIfAutoReviewGated(rec);
-        postUsage(rec);
-      }
-      for (const item of projects.opening()) post(item);
-      if (p && d.isMasterPlan(p)) refreshLanes(p, '');
+      if (!p) { for (const item of projects.opening()) post(item); return; }
+      const rec = projects.record(p);
+      projects.replay(p, [await configItem(rec), usageItem(rec), ...projects.opening()]);
+      notifyIfAutoReviewGated(rec, send);
+      if (d.isMasterPlan(p)) refreshLanes(p, '');
     },
     async start(p) {
       if (!p) { const msg = 'Open a project folder first.'; info(msg); notify(msg); return; }
@@ -156,6 +159,7 @@ function createRouter({ orca, projects, post, version = '', log = console.error,
       }
       // VS Code's "Turn On & Start" warning button has no worker dialog on Orca → an in-panel form.
       if (!rec.state.enabled) return post({ kind: 'form', form: 'turnOnAndStart', text: 'Plan Runner is Off for this workspace.' });
+      if (!running(p)) rec.replay.reset(); // a new run starts a new transcript (research 24 §2)
       info(`Starting — NEXT: ${d.readPointer(p, '')}`);
       projects.runnerFor(p)?.start();
     },
@@ -179,8 +183,14 @@ function createRouter({ orca, projects, post, version = '', log = console.error,
     askAgent(p, m) {
       d.answerAsk(m, p, (item) => projects.postFor(p, item)).catch((e) => log('[plan-runner] answerAsk failed:', e));
     },
-    permission: (p, m) => d.session.resolvePermission({ requestId: m.requestId, decision: m.decision }),
-    dialog: (p, m) => d.session.resolveDialog({ requestId: m.requestId, answers: m.answers, cancelled: m.cancelled }),
+    permission(p, m) {
+      projects.answered(m.requestId);
+      d.session.resolvePermission({ requestId: m.requestId, decision: m.decision });
+    },
+    dialog(p, m) {
+      projects.answered(m.requestId);
+      d.session.resolveDialog({ requestId: m.requestId, answers: m.answers, cancelled: m.cancelled });
+    },
     async setEngine(p, m) {
       if (!p) return;
       const rec = projects.record(p);

@@ -101,4 +101,4 @@ function createBatcher({ post, now, setTimer, log = console.error }) {
   return { push, stats: () => ({ queued: queue.length, queuedBytes: bytes, ...st }) };
 }
 
-module.exports = { createBatcher, FLUSH_MS, MAX_BYTES, MAX_ITEMS, BUCKET, BUCKET_MS, FIELD_CAP };
+module.exports = { createBatcher, merge, FLUSH_MS, MAX_BYTES, MAX_ITEMS, BUCKET, BUCKET_MS, FIELD_CAP };
