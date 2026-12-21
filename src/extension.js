@@ -417,6 +417,9 @@ async function onMessage(m) {
     case 'resume': // continue the same step after a manual pause
       runner?.resumeManual();
       break;
+    case 'retryUp': // needs-you Retry: a fresh session one tier up (P31-S04, D-153)
+      runner?.retryUp();
+      break;
     case 'send':
       if (!p) return;
       if (runner && runner.running) runner.answer(m.text);        // continues the live step

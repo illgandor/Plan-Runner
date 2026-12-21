@@ -397,6 +397,7 @@ class Runner extends EventEmitter {
     this.finalizing = false;
     this.running = false;
     this.needsYou = false;
+    this._retryTier = null;
     this.paused = false;
     this.manualPause = false;
     this.gating = false;
@@ -902,15 +903,39 @@ class Runner extends EventEmitter {
     const detail = isError
       ? `${stepId}: errored (retried ${this._retries}×) — answer in the panel to continue, or Stop`
       : `${stepId}: waiting on you — answer in the panel`;
-    this.emit('status', { state: 'needs-you', step: stepId, detail });
+    // Needs-you cause (P31-S04, D-153): the panel says WHY it waits. A tagged, non-owner-gated clean
+    // stop below the top tier offers retryTier — the owner's one-click step up (retryUp below).
+    const question = isError ? null : this._finalLine('NEEDS OWNER', true);
+    const up = !isError && !question && a && !a.tags.ownerGate
+      ? adaptive.stepUp(a.tags, this.project.engine || 'claude') : null;
+    this._retryTier = up ? up.model : null;
+    const cause = isError ? { cause: 'errored' } : question ? { cause: 'asked', question }
+      : { cause: 'stopped', ...(up ? { tier: a.tags.model, retryTier: up.model } : {}) };
+    this.emit('status', { state: 'needs-you', step: stepId, detail, ...cause });
+  }
+
+  // The panel's Retry button (P31-S04, §5 Needs-you cause): only while a clean stop offered
+  // retryTier. One `owner-retry` escalation record, then a FRESH session one tier up. Else ignored.
+  retryUp() {
+    if (!this.running || !this.needsYou || !this._retryTier) return;
+    const stepId = this.currentStep;
+    this._retryTier = null;
+    if (!this._stepUp(stepId, 'owner-retry')) return;
+    this.needsYou = false;
+    this._endWaits();
+    this._retries = 0;
+    this._provider.stop(this.id);
+    this._startSession(stepId, this._stepPrompt(), null);
   }
 
   // A line starting `<word>:` in the turn's final text — `NEEDS OWNER:` is never escalated (§Adaptive
   // effort), `CHECKPOINT:` restarts fresh (§Checkpoint). Claude carries it in the result text; Codex's
   // result has none, so the last assistant text too.
-  _finalLine(word) {
-    return new RegExp(`^${word}:`, 'm').test(`${(this._lastResult && this._lastResult.text) || ''}
+  // `line` = return the matching line itself (the needs-you `question`), else a boolean.
+  _finalLine(word, line = false) {
+    const m = new RegExp(`^${word}:.*$`, 'm').exec(`${(this._lastResult && this._lastResult.text) || ''}
 ${this._lastText}`);
+    return line ? (m ? m[0].trim() : null) : !!m;
   }
 
   // What the turn last said, for the nudge status (P26-S04): one line, first 100 chars.
@@ -1102,6 +1127,7 @@ ${this._lastText}`);
       return this._runStep(held, text);
     }
     this.needsYou = false;
+    this._retryTier = null; // an answer ends the offer (P31-S04)
     this._endWaits(); // the owner answered: the needs-you (or the pause) ends now
     this.ownerReplied = true; // §Owner reply: no clean-stop nudge for the rest of this step
     clearTimeout(this._finalizeTimer); // typing during the settle window holds it & continues the session

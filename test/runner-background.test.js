@@ -160,7 +160,7 @@ test('(d) the idle cap ends the wait; any message restarts it', async (t) => {
     assert.strictEqual(r.needsYou, true, 'silence for the full cap → judged as today (needs-you)');
     assert.strictEqual(r._turnLive, false);
     assert.deepStrictEqual(statuses(r).at(-1), { state: 'needs-you', step: 'P04-S35',
-      detail: 'P04-S35: waiting on you — answer in the panel' });
+      detail: 'P04-S35: waiting on you — answer in the panel', cause: 'stopped' }); // + cause, P31-S04
   } finally { s.restore(); }
 });
 
@@ -185,7 +185,8 @@ test('(e) a foreground-only step emits exactly the pre-S01 event sequence', asyn
     assert.deepStrictEqual(r.log, [
       ['status', { state: 'running', step: 'P04-S35', detail: 'Running P04-S35' }],
       ['step-started', { step: 'P04-S35' }],
-      ['status', { state: 'needs-you', step: 'P04-S35', detail: 'P04-S35: waiting on you — answer in the panel' }],
+      ['status', { state: 'needs-you', step: 'P04-S35', detail: 'P04-S35: waiting on you — answer in the panel',
+        cause: 'stopped' }], // the one additive field since 693c151 (P31-S04)
       ['status', { state: 'running', step: 'P04-S35', detail: 'Continuing P04-S35…' }],
       ['step-done', { from: 'P04-S35', to: 'none' }],
       ['status', { state: 'done', detail: 'Project complete (none)' }],

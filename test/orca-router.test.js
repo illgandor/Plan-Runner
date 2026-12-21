@@ -58,9 +58,9 @@ async function rig({ enabled = false } = {}) {
   return { projects, router, calls, posts, registered, requests, chats, started };
 }
 
-test('every onMessage case in extension.js has a router entry (21), and nothing extra', async () => {
+test('every onMessage case in extension.js has a router entry (22), and nothing extra', async () => {
   const cases = extensionCases();
-  assert.strictEqual(cases.length, 21, `extension.js onMessage has ${cases.length} cases`);
+  assert.strictEqual(cases.length, 22, `extension.js onMessage has ${cases.length} cases`);
   const { router } = await rig();
   assert.deepStrictEqual(Object.keys(router.handlers).sort(), [...cases].sort());
 });

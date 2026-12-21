@@ -185,6 +185,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     abort: (p) => runner(p)?.abort(),         // hard, mid-step
     pause: (p) => runner(p)?.pauseManual(),   // either engine (D-077)
     resume: (p) => runner(p)?.resumeManual(),
+    retryUp: (p) => runner(p)?.retryUp(),     // needs-you Retry one tier up (P31-S04)
     send(p, m) {
       if (!p) return;
       if (running(p)) return runner(p).answer(m.text);

@@ -811,7 +811,7 @@
     '',
     '- **Tags win** over the Model / Effort dropdowns; an untagged plan runs on the dropdowns, exactly as before.',
     '- If a tagged step errors out or is stuck, it is retried **one tier up** — Haiku → Sonnet → Opus → Fable (Codex tops out at its Opus equivalent) — before it stops for you.',
-    '- A tagged step that stops without finishing is **nudged once** on the same model to carry on; if it stops again, it waits for you. A stop never climbs a tier.',
+    '- A tagged step that stops without finishing is **nudged once** on the same model to carry on; if it stops again, it waits for you with a **Retry** button that runs it fresh one tier up. A stop never climbs a tier by itself.',
     '- Owner-gated steps never escalate.',
     '',
     '## Leaving it running overnight',
@@ -1024,11 +1024,26 @@
     }
     if (d.combined) line('lane').textContent = d.combined;
   }
+  // Needs-you says WHY it waits (P31-S04, D-153): `cause` from the runner; errored keeps its detail.
+  function needsYouText(d) {
+    if (d.cause === 'asked') return `Needs you: ${String(d.question || '').replace(/^NEEDS OWNER:\s*/, '')}`;
+    if (d.cause === 'stopped') return d.retryTier
+      ? `Stopped twice on ${d.tier} without finishing. Answer in the chat, or Retry on ${d.retryTier}`
+      : 'Stopped without finishing. Tell it what to do in the chat, or Stop.';
+    return d.detail || d.state;
+  }
   let lastState;
   function setStatus(d) {
     const s = $('status');
     const phrase = hk() && HACKER_STATE[d.state];   // detail rides along, so the step is never lost
-    s.textContent = phrase ? `${phrase} — ${d.detail || d.state}` : (d.detail || d.state);
+    const text = d.state === 'needs-you' ? needsYouText(d) : (d.detail || d.state);
+    s.textContent = phrase ? `${phrase} — ${text}` : text;
+    if (d.state === 'needs-you' && d.retryTier) { // a fresh session one tier up — the host decides
+      const b = document.createElement('button');
+      b.textContent = 'Retry';
+      b.onclick = () => { b.disabled = true; vscode.postMessage({ type: 'retryUp' }); };
+      s.append(' ', b);
+    }
     // Three looks, not two: working · stuck-and-switching-method · waiting on you. A `diagnosing`
     // step is still running, so it must not read as a plain `running` one (P22-S02).
     s.className = 'status' + (d.state === 'needs-you' ? ' needs-you'

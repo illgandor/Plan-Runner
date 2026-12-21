@@ -8,7 +8,7 @@ const path = require('path');
 
 const TIERS = ['haiku', 'sonnet', 'opus', 'fable'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const REASONS = ['errored', 'stuck'];
+const REASONS = ['errored', 'stuck', 'owner-retry']; // owner-retry: the panel's Retry (P31-S04)
 
 // tier → the model id each provider takes (D-104). Codex has no fable, so opus is its top.
 const MODELS = {

@@ -473,3 +473,78 @@ test('(d) errored with the budget spent after a reply → today\'s `errored` ste
   assert.equal(last.options.resume, undefined, 'a fresh session, as today');
   assert.equal(r.ownerReplied, true, 'an error retry or escalation inside the step keeps the flag');
 });
+
+// ---- P31-S04: needs-you says its cause; a tagged clean stop offers Retry one tier up (D-153) ----
+// Like drive(), but `then(r)` runs inside the stub (retryUp starts a session) before the rest settles.
+async function driveThen(t, p, script, then) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const stub = stubProviders(script);
+  try {
+    const r = runner(p);
+    const statuses = [];
+    r.on('status', (s) => statuses.push(s));
+    r.start(); await flush();
+    for (let i = 0; i < 40; i++) await tick(t, 0);
+    if (then) { await then(r); for (let i = 0; i < 40; i++) await tick(t, 0); }
+    return { r, calls: stub.calls, statuses, ups: r.ledger.filter((x) => x.kind === 'escalation') };
+  } finally { stub.restore(); t.mock.timers.reset(); }
+}
+const lastNeeds = (statuses) => statuses.filter((s) => s.state === 'needs-you').at(-1);
+
+for (const engine of ['claude', 'codex']) {
+  test(`cause (${engine}): asked carries the NEEDS OWNER line; errored and an untagged stop carry no Retry`, async (t) => {
+    const asked = lastNeeds((await drive(t, tempProject(engine, SONNET), ['owner'])).statuses);
+    assert.equal(asked.cause, 'asked');
+    assert.equal(asked.question, 'NEEDS OWNER: a credential only the owner has');
+    assert.equal(asked.retryTier, undefined);
+    const errored = lastNeeds((await drive(t, tempProject(engine), [...ERR3])).statuses);
+    assert.equal(errored.cause, 'errored');
+    assert.equal(errored.detail, 'P05-S03: errored (retried 2×) — answer in the panel to continue, or Stop');
+    const untagged = lastNeeds((await drive(t, tempProject(engine), ['idle'])).statuses);
+    assert.equal(untagged.cause, 'stopped');
+    assert.equal(untagged.retryTier, undefined, 'untagged: nothing to climb');
+  });
+
+  test(`cause (${engine}): a tagged clean stop offers retryTier and still never climbs by itself`, async (t) => {
+    const { r, ups, statuses } = await drive(t, tempProject(engine, SONNET), ['idle', 'idle']);
+    const s = lastNeeds(statuses);
+    assert.deepEqual([s.cause, s.tier, s.retryTier], ['stopped', 'sonnet', 'opus']);
+    assert.equal(ups.length, 0, 'no escalation until the owner clicks');
+    assert.ok(r.needsYou);
+  });
+
+  test(`retryUp (${engine}): one owner-retry record, then a FRESH session one tier up`, async (t) => {
+    const { r, calls, ups } = await driveThen(t, tempProject(engine, SONNET), ['idle', 'idle', 'live'],
+      (run) => run.retryUp());
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].options.model, OPUS[engine]);
+    assert.equal(calls[2].options.effort, 'high');
+    assert.equal(calls[2].options.resume, undefined, 'fresh, not resumed');
+    assert.ok(calls[2].prompt.startsWith(STEP_PROMPT));
+    assert.deepEqual(hops(ups), [['sonnet', 'opus', 'owner-retry']]);
+    assert.equal(r.needsYou, false);
+  });
+}
+
+test('Retry is absent at the top tier, and retryUp there does nothing', async (t) => {
+  const FABLE = '  `[model: fable]`  `[effort: high]`';
+  const { r, calls, ups, statuses } = await driveThen(t, tempProject('claude', FABLE), ['idle', 'idle'],
+    (run) => run.retryUp());
+  assert.equal(lastNeeds(statuses).cause, 'stopped');
+  assert.equal(lastNeeds(statuses).retryTier, undefined);
+  assert.equal(calls.length, 2, 'no session started');
+  assert.equal(ups.length, 0);
+  assert.ok(r.needsYou);
+});
+
+test('Retry is absent on an owner-gated step; an answer ends any offer', async (t) => {
+  const head = HEAD.replace('owner-gate: no', 'owner-gate: yes');
+  const gated = await driveThen(t, tempProject('claude', SONNET, null, head), ['idle'],
+    async (run) => { run.answer('done it'); await flush(); });
+  const s = lastNeeds(gated.statuses);
+  assert.deepEqual([s.cause, s.retryTier], ['stopped', undefined]);
+  const answered = await driveThen(t, tempProject('claude', SONNET), ['idle', 'idle'], (run) => {
+    run.answer('carry on'); run.retryUp();
+  });
+  assert.equal(answered.ups.length, 0, 'the answer withdrew the Retry');
+});
