@@ -321,6 +321,23 @@ for (const engine of ['claude', 'codex']) {
       assert.ok(run.calls.every((c) => c.options.model === p.model));
     }
   });
+
+  // ---- P31-S01: every fresh step prompt names its model (D-150, §Adaptive effort "Model line") ----
+  const line = (model) => `\n\nPlan Runner: this session runs on model ${model} (engine ${engine}).`;
+  test(`model line (${engine}): untagged names the dropdown's model; tagged names its tier`, async (t) => {
+    const untagged = await drive(t, tempProject(engine), ['live']);
+    assert.ok(untagged.calls[0].prompt.endsWith(line(OPUS[engine])), untagged.calls[0].prompt);
+    const tagged = await drive(t, tempProject(engine, SONNET), ['live']);
+    const sonnet = { claude: 'sonnet', codex: 'gpt-5.6-terra' }[engine];
+    assert.equal(tagged.calls[0].options.model, sonnet, 'the same value the engine gets');
+    assert.ok(tagged.calls[0].prompt.endsWith(line(sonnet)));
+  });
+
+  test(`model line (${engine}): a step-up's fresh session names the new tier`, async (t) => {
+    const { calls } = await drive(t, tempProject(engine, SONNET), [...ERR3, 'live']);
+    assert.ok(calls[3].prompt.endsWith(line(OPUS[engine])));
+    assert.equal(calls[3].prompt.split('Plan Runner: this session runs on').length, 2, 'one line, not stacked');
+  });
 }
 
 test('the Codex ladder stops at opus: sonnet → sol once, then needs-you', async (t) => {

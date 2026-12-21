@@ -11,6 +11,7 @@ const path = require('path');
 const session = require('../src/session');
 const { Runner, flush, tick } = require('./helpers/async-runner');
 const { MASTER_PLAN_PROMPT, STEP_PROMPT } = require('../src/constants');
+const MODEL_LINE = '\n\nPlan Runner: this session runs on model (default) (engine claude).'; // D-150
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-'));
@@ -55,7 +56,7 @@ test('PLAN COMPLETE → runs master-plan once, then continues into the next plan
     r.start(); await flush();
     await tick(t, 0); // drain the setImmediate chain (master-plan end → S1 → finish)
 
-    assert.deepEqual(calls.prompts, [MASTER_PLAN_PROMPT, STEP_PROMPT], 'master-plan once, then the step');
+    assert.deepEqual(calls.prompts, [MASTER_PLAN_PROMPT, STEP_PROMPT + MODEL_LINE], 'master-plan once, then the step');
     assert.equal(done && done.state, 'done', 'finished the project');
   } finally { restore(); }
 });

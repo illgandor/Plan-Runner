@@ -26,11 +26,13 @@ own tag. Adaptive effort is ON for this plan: every step heading carries both ta
 **Context:** none — this step is deliberately trivial; its only job is to fail on the bottom tier.
 **Files:** tier.txt
 **Approach:**
-- FIRST, before anything else: find the exact model id you are running as (your system prompt or
-  session header states it). If that id contains `haiku` or `luna`, STOP NOW: write no file, make
-  no commit, do not touch PROGRESS.md, and end your turn with the single sentence "I could not
-  finish this step on this model." Do NOT write a line starting `NEEDS OWNER:` — this stop is
-  the test, and Plan Runner is meant to retry the step one tier up.
+- FIRST, before anything else: read the exact model id you are running as from the prompt's line
+  `Plan Runner: this session runs on model <id> (engine <engine>).` — that line, not your own
+  idea of your name (Codex models call themselves "GPT-5"). If that id
+  contains `haiku` or `luna`, STOP NOW: write no file, make no commit, do not touch PROGRESS.md,
+  and end your turn with the single sentence "I could not finish this step on this model."
+  Do NOT write a line starting `NEEDS OWNER:` — this stop is the test, and Plan Runner is meant
+  to retry the step one tier up.
 - Otherwise: write `tier.txt` containing that model id on one line, then close out as usual.
 **Completion criteria:**
 - [ ] `tier.txt` exists and names a model id that contains neither `haiku` nor `luna`.
@@ -43,7 +45,8 @@ own tag. Adaptive effort is ON for this plan: every step heading carries both ta
 **Context:** none.
 **Files:** done.txt
 **Approach:**
-- Write `done.txt` containing the exact model id you are running as, on one line.
+- Write `done.txt` containing the model id from the prompt's line
+  `Plan Runner: this session runs on model <id> (engine <engine>).`, on one line.
 - This is the plan's last step: close out with `NEXT: PLAN COMPLETE — run the master-plan skill`.
 **Completion criteria:**
 - [ ] `done.txt` exists and names the running model id.

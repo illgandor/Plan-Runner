@@ -703,9 +703,12 @@ class Runner extends EventEmitter {
   }
 
   // Codex ends turns early — nudge it to run the whole step to a pointer-advance (Fix P0.1.10).
+  // Ends with the model line (D-150, CONTRACTS §Adaptive effort): the same model _startSession hands
+  // the engine, so a step-up's fresh session names its new tier. Codex models call themselves "GPT-5".
   _stepPrompt() {
-    return STEP_PROMPT + ((this.project.engine || 'claude') === 'codex' ? CODEX_STEP_SUFFIX : '')
-      + (this._ownerReport || '');
+    const eng = this.project.engine || 'claude';
+    return STEP_PROMPT + (eng === 'codex' ? CODEX_STEP_SUFFIX : '') + (this._ownerReport || '')
+      + `\n\nPlan Runner: this session runs on model ${this._modelEffort().model} (engine ${eng}).`;
   }
 
   // Plan boundary (P02-S08): one FRESH session running the master-plan skill to close the

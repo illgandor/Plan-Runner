@@ -11,6 +11,7 @@ const path = require('path');
 const session = require('../src/session');
 const { Runner, flush, tick } = require('./helpers/async-runner');
 const { STEP_PROMPT } = require('../src/constants');
+const MODEL_LINE = '\n\nPlan Runner: this session runs on model (default) (engine claude).'; // D-150
 
 function tempProject(body, lane) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-lane-'));
@@ -62,7 +63,7 @@ test('bare pointer + a configured lane → today\'s answer, unchanged', async (t
 test('laned pointer + my lane → runs MY lane\'s step, not the other lane\'s', async (t) => {
   const { calls } = await run(tempProject('NEXT[tyler]: none\nNEXT[reno]: S9', 'reno'), t);
   assert.equal(calls.start, 1, 'started reno\'s step');
-  assert.deepEqual(calls.prompts, [STEP_PROMPT]);
+  assert.deepEqual(calls.prompts, [STEP_PROMPT + MODEL_LINE]);
 });
 
 test('laned pointer + my lane is the terminal one → finishes without touching the other lane', async (t) => {

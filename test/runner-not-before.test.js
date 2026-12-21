@@ -9,6 +9,7 @@ const path = require('path');
 const session = require('../src/session');
 const { Runner, splitNotBefore, flush, tick } = require('./helpers/async-runner');
 const { STEP_PROMPT } = require('../src/constants');
+const MODEL_LINE = '\n\nPlan Runner: this session runs on model opus[1m] (engine claude).'; // D-150
 
 const T0 = Date.parse('2026-12-01T12:00:00.000Z');
 const H = 60 * 60 * 1000;
@@ -75,7 +76,7 @@ test('the time reached → the step runs on the bare pointer, and its ledger ste
   await h.pass(H - 1);
   assert.equal(h.starts.length, 0, 'a minute early is still early');
   await h.pass(1);
-  assert.deepEqual(h.starts, [STEP_PROMPT]);
+  assert.deepEqual(h.starts, [STEP_PROMPT + MODEL_LINE]);
   assert.deepEqual(h.takes, ['P05-S03']);
   assert.equal(h.r.ledger[0].kind, 'step-attempt');
   assert.equal(h.r.ledger[0].stepId, BARE);
@@ -95,7 +96,7 @@ test('a hold longer than a day re-arms in chunks, then runs', async (t) => {
 test('a past time runs at once, with no note', async (t) => {
   const h = harness(t, ' · not before 2026-12-01T11:00Z');
   h.r.start(); await flush();
-  assert.deepEqual(h.starts, [STEP_PROMPT]);
+  assert.deepEqual(h.starts, [STEP_PROMPT + MODEL_LINE]);
   assert.equal(h.r.ledger[0].stepId, BARE);
   assert.equal(h.statuses.at(-1).detail, `Running ${BARE}`);
 });
@@ -103,7 +104,7 @@ test('a past time runs at once, with no note', async (t) => {
 test('a malformed time runs at once and the status says it was unreadable', async (t) => {
   const h = harness(t, ' · not before next tuesday');
   h.r.start(); await flush();
-  assert.deepEqual(h.starts, [STEP_PROMPT]);
+  assert.deepEqual(h.starts, [STEP_PROMPT + MODEL_LINE]);
   assert.equal(h.r.ledger[0].stepId, BARE);
   assert.equal(h.statuses.at(-1).detail, `Running ${BARE} · "not before next tuesday" unreadable — running now`);
 });
