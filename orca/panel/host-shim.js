@@ -12,8 +12,10 @@
     postMessage: (m) => {
       if (m && m.type === 'send' && new TextEncoder().encode(m.text || '').length > MAX_SEND)
         return say('that message is over 60 KiB, too big to send on Orca — attach it as a file (📎) instead.');
+      // Orca's input must be JSON: chat.js leaves fields undefined (mcpAction's `server` on Open
+      // config), which the host refuses as "input: invalid input" (P31-S05) — the round trip drops them.
       // A refused request (rate limit, worker restarting) is said in the log, not thrown at chat.js.
-      orca.plugin.request('msg', m).catch((e) => say(e.message));
+      orca.plugin.request('msg', JSON.parse(JSON.stringify(m))).catch((e) => say(e.message));
     },
     getState: () => state,
     setState: (s) => (state = s),

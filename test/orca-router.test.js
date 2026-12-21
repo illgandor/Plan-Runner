@@ -129,6 +129,34 @@ test('MCP: open is shown read-only in the popover (S16), add runs in an Orca ter
   assert.match(r.posts.at(-1).text, /Refusing/);
 });
 
+// P31-S05: Orca's plugin.request input is a JsonValue; an undefined field is refused as
+// "input: invalid input" before the worker hears it. chat.js's Open config sends `server: undefined`.
+test('MCP Open config from the real panel shim reaches the router and posts mcpConfig', async () => {
+  const r = await rig();
+  const isJson = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v) ||
+    (typeof v === 'object' && Object.values(v).every(isJson));
+  const said = [], pending = [];
+  const orca = { plugin: {
+    request: (name, input) => {
+      input = structuredClone(input); // the frame → host hop keeps undefined keys
+      if (!isJson(input)) return Promise.reject(new Error('input: invalid input'));
+      if (name !== 'msg') return Promise.resolve({ ok: true });
+      const p = r.router.route(A, input); pending.push(p); return p;
+    },
+    on() {},
+  } };
+  const window = { innerWidth: 0, innerHeight: 0, addEventListener() {},
+    dispatchEvent: (e) => said.push(e.data) };
+  const ctx = { window, orca, document: { addEventListener() {} }, setInterval() {}, structuredClone,
+    MessageEvent: class { constructor(type, init) { this.data = init.data; } }, TextEncoder };
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT, 'orca', 'panel', 'host-shim.js'), 'utf8'), ctx);
+  window.acquireVsCodeApi().postMessage({ type: 'mcpAction', action: 'open', server: undefined }); // chat.js mcpAction
+  await Promise.allSettled(pending); await new Promise((res) => setImmediate(res));
+  assert.deepStrictEqual(said, [], 'the host refused the message');
+  const shown = r.posts.at(-1);
+  assert.ok(shown && (shown.kind === 'mcpConfig' || /\.claude\.json yet/.test(shown.text)), JSON.stringify(shown));
+});
+
 test('every case and command survives having no focused project', async () => {
   const r = await rig();
   for (const type of Object.keys(r.router.handlers)) await r.router.route(null, { type });
