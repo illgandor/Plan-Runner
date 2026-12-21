@@ -28,3 +28,8 @@ test('package.json contributes the presence settings, all defaulting to off', ()
 test('STEP_PROMPT tells every session the NEEDS OWNER: rule', () => {
   assert.match(STEP_PROMPT, /line starting `NEEDS OWNER:`/);
 });
+
+// P31-S02 (D-151): both engines get STEP_PROMPT (Codex adds only its suffix), so one assert covers both.
+test('STEP_PROMPT keeps steps on subagents, off Orca workers and the orchestration skill', () => {
+  assert.match(STEP_PROMPT, /parallel work use subagents, never Orca workers or the `orchestration` skill/);
+});

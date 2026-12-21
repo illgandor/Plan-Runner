@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { CODEX_CAPS, permissionArgs, buildArgs, supportsAutoReview, codexCaps,
   AUTO_REVIEW_UNAVAILABLE_MSG } = require('../src/codex');
+const NO_ORCA = ['-c', 'skills.config=[{name="orchestration",enabled=false}]'];
 
 test('reasoning efforts expose (default)+low..xhigh and DROP minimal (luna rejects it)', () => {
   for (const e of ['low', 'medium', 'high', 'xhigh']) {
@@ -65,7 +66,7 @@ test('unknown/absent mode → no permission flags (Codex uses its own default)',
 test('buildArgs threads model, effort (incl xhigh) and the auto-review pair into one turn', () => {
   const a = buildArgs('do it', { model: 'gpt-5.6-luna', effort: 'xhigh', permissionMode: 'auto' });
   assert.deepStrictEqual(a, [
-    'exec', '--json', '--skip-git-repo-check',
+    'exec', '--json', '--skip-git-repo-check', ...NO_ORCA,
     '-m', 'gpt-5.6-luna',
     '-c', 'model_reasoning_effort=xhigh',
     '--sandbox', 'workspace-write', '-c', 'approval_policy="on-request"',
@@ -77,7 +78,7 @@ test('buildArgs threads model, effort (incl xhigh) and the auto-review pair into
 test("buildArgs with (default) model/effort omits those flags but still sets the sandbox pair", () => {
   const a = buildArgs('go', { model: '(default)', effort: '(default)', permissionMode: 'plan' });
   assert.deepStrictEqual(a, [
-    'exec', '--json', '--skip-git-repo-check',
+    'exec', '--json', '--skip-git-repo-check', ...NO_ORCA,
     '--sandbox', 'read-only', '-c', 'approval_policy="never"',
     'go',
   ]);
@@ -109,4 +110,12 @@ test('codexCaps(true) leaves all four modes; codexCaps(false) drops the write mo
 test('there is a clear message to show when auto-review is unavailable', () => {
   assert.match(AUTO_REVIEW_UNAVAILABLE_MSG, /auto/i);
   assert.match(AUTO_REVIEW_UNAVAILABLE_MSG, /update/i);
+});
+
+// P31-S02 (D-151): every Codex session, fresh or resumed, has Orca's orchestration skill disabled.
+test('buildArgs disables the orchestration skill on fresh and resumed turns', () => {
+  for (const a of [buildArgs('go', {}), buildArgs('go', {}, 'thread-1')]) {
+    const i = a.indexOf('skills.config=[{name="orchestration",enabled=false}]');
+    assert.ok(i > 0 && a[i - 1] === '-c', 'the -c override is present');
+  }
 });

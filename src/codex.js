@@ -193,6 +193,8 @@ function buildArgs(prompt, options = {}, resumeId) {
   const a = ['exec'];
   if (resumeId) a.push('resume', resumeId);
   a.push('--json', '--skip-git-repo-check');
+  // D-151: drop Orca's orchestration skill from the session's catalog (probed P31-S02).
+  a.push('-c', 'skills.config=[{name="orchestration",enabled=false}]');
   if (options.model && options.model !== '(default)') a.push('-m', options.model);
   if (options.effort && options.effort !== '(default)') a.push('-c', `model_reasoning_effort=${options.effort}`);
   a.push(...permissionArgs(options.permissionMode));

@@ -148,7 +148,10 @@ function modeToPermission(mode) { return MODE_TO_PERMISSION[mode] || 'default'; 
 // what runs the SDK on the Claude subscription (no ANTHROPIC_API_KEY) and connects their MCP.
 function sdkOptions(cwd, options = {}) {
   const o = { cwd, includePartialMessages: true, settingSources: ['project', 'user'],
-    permissionMode: modeToPermission(options.permissionMode), allowedTools: ALLOWED_TOOLS };
+    permissionMode: modeToPermission(options.permissionMode), allowedTools: ALLOWED_TOOLS,
+    // D-151: no Orca workers from a step. Probed (P31-S02): the Skill call returns
+    // "Skill execution blocked by permission rules". Subagents (Task) stay allowed.
+    disallowedTools: ['Skill(orchestration)'] };
   const claudePath = options.claudePath !== undefined ? options.claudePath : findClaude();
   if (claudePath) o.pathToClaudeCodeExecutable = claudePath;
   if (options.model && options.model !== '(default)') o.model = options.model;

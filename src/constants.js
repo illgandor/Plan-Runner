@@ -7,7 +7,8 @@ const STEP_PROMPT =
   'end-to-end (verify the gate, implement it, commit, update PROGRESS.md, get ' +
   'plan_check.py to exit 0), then STOP. Do not roll into the following step. ' +
   'If the step genuinely cannot finish without the owner, end your turn with a line starting ' +
-  '`NEEDS OWNER:` and the reason.';
+  '`NEEDS OWNER:` and the reason. ' +
+  'For parallel work use subagents, never Orca workers or the `orchestration` skill.';
 
 // Codex runs headless (`codex exec`) and tends to end its turn early to "report progress",
 // stalling the loop at needs-you before the step is closed out. This suffix makes it run the

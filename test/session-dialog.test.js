@@ -13,6 +13,11 @@ test('the dead dialog wiring is gone (no supportedDialogKinds / onUserDialog)', 
   assert.strictEqual(o.onUserDialog, undefined, 'no onUserDialog wired into query options');
 });
 
+// P31-S02 (D-151): the SDK refuses Skill(orchestration); Task (subagents) is not touched.
+test('sdkOptions blocks the orchestration skill and nothing else', () => {
+  assert.deepStrictEqual(session.sdkOptions('/cwd', {}).disallowedTools, ['Skill(orchestration)']);
+});
+
 test('canUseTool answers AskUserQuestion: choice card (not Allow/Deny); answer → allow+answers; skip → allow, no answers', async () => {
   const events = [];
   session.setSink((e) => events.push(e));
