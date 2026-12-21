@@ -42,7 +42,8 @@
       { "id": "planRunner.start", "title": "Plan Runner: Start" },
       { "id": "planRunner.stop", "title": "Plan Runner: Stop" },
       { "id": "planRunner.breakClaim", "title": "Plan Runner: Break a Step Claim (the other driver's)" },
-      { "id": "planRunner.installSkills", "title": "Plan Runner: Reinstall master-plan + next-step Skills" }
+      { "id": "planRunner.installSkills", "title": "Plan Runner: Reinstall master-plan + next-step Skills" },
+      { "id": "planRunner.reloadPanel", "title": "Plan Runner: Reload Panel" }
     ],
     "settings": [
       {

@@ -92,6 +92,14 @@
   window.addEventListener('resize', () => beat(false));
   beat(true);
 
+  // Ctrl+R / F5 reload the page as in a browser (P31-S06); the new page's `ready` replays the rows.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'F5' || (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'r')) {
+      e.preventDefault();
+      location.reload();
+    }
+  });
+
   // Worker posts arrive on orca.plugin.on, not orca.on (the P29-S10 spike's path; A-P30-06).
   orca.plugin.on('batch', (items) => {
     for (const item of items || []) {

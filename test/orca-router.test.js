@@ -65,14 +65,53 @@ test('every onMessage case in extension.js has a router entry (22), and nothing 
   assert.deepStrictEqual(Object.keys(router.handlers).sort(), [...cases].sort());
 });
 
-test('all 5 manifest commands are registered, in both manifests', async () => {
+test('all 6 manifest commands are registered: VS Code\'s 5 + the Orca-only Reload Panel', async () => {
   const { registered } = await rig();
   const vs = require('../package.json').contributes.commands.map((c) => c.command);
-  const orcaIds = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca', 'orca-plugin.json'), 'utf8'))
-    .contributes.commands.map((c) => c.id);
+  const orcaCmds = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca', 'orca-plugin.json'), 'utf8'))
+    .contributes.commands;
+  const orcaIds = orcaCmds.map((c) => c.id);
   assert.strictEqual(vs.length, 5);
-  assert.deepStrictEqual(Object.keys(registered).sort(), [...vs].sort());
-  assert.deepStrictEqual([...orcaIds].sort(), [...vs].sort());
+  assert.strictEqual(orcaIds.length, 6);
+  const all = [...vs, 'planRunner.reloadPanel'].sort();
+  assert.deepStrictEqual(Object.keys(registered).sort(), all);
+  assert.deepStrictEqual([...orcaIds].sort(), all);
+  assert.strictEqual(orcaCmds.find((c) => c.id === 'planRunner.reloadPanel').title, 'Plan Runner: Reload Panel');
+});
+
+test('Reload Panel posts __reload straight to the page, never into the replay', async () => {
+  const sent = [], kept = [];
+  const r = await rig();
+  const orca = { commands: { register: (id, fn) => { r.registered[id] = fn; } }, panels: { handle() {} } };
+  createRouter({ orca, projects: r.projects, post: (x) => kept.push(x), send: (x) => sent.push(x), log: () => {} })
+    .register();
+  await r.registered['planRunner.reloadPanel']();
+  assert.deepStrictEqual(sent, [{ kind: '__reload' }]);
+  assert.deepStrictEqual(kept, []);
+});
+
+test('the panel reloads on Ctrl+R and F5, and on no other key', () => {
+  const keys = {};
+  let reloads = 0, prevented = 0;
+  const ctx = {
+    window: { innerWidth: 0, innerHeight: 0, addEventListener() {}, dispatchEvent() {} },
+    document: { addEventListener: (ev, fn) => { keys[ev] = fn; } },
+    location: { reload: () => { reloads++; } },
+    orca: { plugin: { request: () => Promise.resolve({ ok: true }), on() {} } },
+    setInterval() {}, MessageEvent: class {}, TextEncoder,
+  };
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT, 'orca', 'panel', 'host-shim.js'), 'utf8'), ctx);
+  const press = (key, mods = {}) => keys.keydown({ key, ctrlKey: false, altKey: false, shiftKey: false, ...mods,
+    preventDefault: () => { prevented++; } });
+  press('r', { ctrlKey: true });
+  press('R', { ctrlKey: true });
+  press('F5');
+  assert.strictEqual(reloads, 3);
+  assert.strictEqual(prevented, 3);
+  press('r');
+  press('c', { ctrlKey: true });
+  press('r', { ctrlKey: true, altKey: true });
+  assert.strictEqual(reloads, 3, 'only Ctrl+R and F5 reload');
 });
 
 test('no editor.open call ever passes an absolute path', async () => {

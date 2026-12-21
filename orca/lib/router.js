@@ -317,7 +317,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     if (h) await h(p, m);
   }
 
-  // The 5 manifest commands. Each acts on the FOCUSED project.
+  // The 6 manifest commands. Each acts on the FOCUSED project (reloadPanel acts on the page).
   const commands = {
     'planRunner.toggle': () => {
       const p = projects.focused();
@@ -337,6 +337,8 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       const note = installSkills(d.skills, true) || 'Skills already up to date.';
       notify(note); info(note);
     },
+    // Orca-only (P31-S06): the page reloads and its `ready` replays the rows — never kept in the replay.
+    'planRunner.reloadPanel': () => send({ kind: '__reload' }),
   };
 
   // 📎's bytes from the frame (S13): one `attach.chunk` request per ≤ 48 KiB, into the FOCUSED project.

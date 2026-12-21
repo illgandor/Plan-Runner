@@ -86,7 +86,7 @@ export default function activate(orca) {
     visible: visibility.visible(),
   }), 'diag.projects'));
   // Panel → worker: every webview message arrives as one `msg` request (§5), routed for the
-  // focused project; the 5 manifest commands act on the focused project too. What the router posts
+  // focused project; the 6 manifest commands act on the focused project too. What the router posts
   // lands in the focused project's replay buffer (S11); `send` is for what a reload re-derives.
   const router = createRouter({ orca, projects, settings, version: VERSION,
     post: (item) => projects.postFor(projects.focused(), item), send: (item) => batcher.push(item) });
