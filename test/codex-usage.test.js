@@ -8,7 +8,11 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { codexFetch, parseRollout, newestRollout } = require('../src/codex-usage');
+const { EventEmitter } = require('events');
+const { PassThrough } = require('stream');
+const {
+  codexFetch, appServerFetch, parseAppServer, parseRollout, newestRollout,
+} = require('../src/codex-usage');
 
 // Real, 2026-07-10 session: the 5-hour window in `primary`, the WEEKLY in `secondary`.
 const WEEKLY_IN_SECONDARY = JSON.stringify({
@@ -140,4 +144,85 @@ test('the NEWEST rollout by mtime wins, wherever the date folders put it', async
   fs.utimesSync(now, new Date(2e9), new Date(2e9));
   assert.strictEqual(await newestRollout(dir), now);
   assert.strictEqual((await codexFetch({ sessionsDir: dir })).session, 13);
+});
+
+// ── P31-S03: `codex app-server` first, the rollout second (D-152) ───────────────────────────────
+// The fixture is the REAL `account/rateLimits/read` response recorded on this box on 2026-12-21
+// (codex-cli 0.167.0-alpha.3.2), account fields redacted.
+const RECORDED = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures',
+  'codex-app-server-ratelimits.json'), 'utf8'));
+
+test('the recorded app-server response maps to session/week by window minutes', () => {
+  assert.deepStrictEqual(parseAppServer(RECORDED.result), {
+    session: 19, week: 7, fable: null,
+    sessionResetsAt: 1797909343000, weekResetsAt: 1798401055000,
+  });
+  // Trap 1 holds here too: swap the positions and the meters don't move.
+  const r = RECORDED.result.rateLimits;
+  const swapped = parseAppServer({ rateLimits: { primary: r.secondary, secondary: r.primary } });
+  assert.deepStrictEqual([swapped.session, swapped.week], [19, 7]);
+  assert.ok(parseAppServer({}).error.startsWith('codex usage: '), 'no rateLimits → a no-reading');
+});
+
+// A fake `codex app-server`: answers each request line per `reply(msg)` (undefined = stay silent).
+function fakeSpawn(reply) {
+  const calls = [];
+  const spawn = (exe, args) => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough(); child.stdout = new PassThrough();
+    child.pid = null; child.killed = false;
+    child.kill = () => { child.killed = true; };
+    calls.push({ exe, args, child });
+    let buf = '';
+    child.stdin.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const msg = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+        const out = reply(msg);
+        if (out !== undefined) child.stdout.write(JSON.stringify(out) + '\n');
+      }
+    });
+    return child;
+  };
+  return { spawn, calls };
+}
+const honest = (msg) => (msg.id === 1 ? { id: 1, result: {} } : msg.id === 2 ? RECORDED : undefined);
+
+test('app-server: initialize, then rateLimits/read — and the child is killed after', async () => {
+  const f = fakeSpawn(honest);
+  const r = await appServerFetch({ exe: 'codex.exe', spawn: f.spawn });
+  assert.deepStrictEqual([r.session, r.week], [19, 7]);
+  assert.deepStrictEqual(f.calls[0].args, ['app-server']);
+  assert.strictEqual(f.calls[0].child.killed, true, 'never left running');
+});
+
+test('codexFetch prefers the live app-server reading over the rollout', async () => {
+  const dir = tmp(); write(dir, 'rollout-a.jsonl', WEEKLY_IN_SECONDARY);   // rollout says 13/2
+  const f = fakeSpawn(honest);
+  const r = await codexFetch({ sessionsDir: dir,
+    appServer: () => appServerFetch({ exe: 'codex.exe', spawn: f.spawn }) });
+  assert.deepStrictEqual([r.session, r.week], [19, 7]);
+});
+
+test('a timeout, a spawn failure and an RPC error each fall back to the rollout reading', async () => {
+  const cases = [
+    ['timeout', { spawn: fakeSpawn(() => undefined).spawn, timeoutMs: 30 }, /timed out/],
+    ['spawn failure (throws)', { spawn: () => { throw new Error('ENOENT'); } }, /spawn failed/],
+    ['spawn failure (error event)', { spawn: (...a) => {
+      const c = fakeSpawn(() => undefined).spawn(...a);
+      setImmediate(() => c.emit('error', new Error('ENOENT'))); return c;
+    } }, /spawn failed/],
+    ['RPC error', { spawn: fakeSpawn((m) => (m.id === 1 ? { id: 1, result: {} }
+      : m.id === 2 ? { id: 2, error: { code: -32600, message: 'not logged in' } } : undefined)).spawn },
+    /not logged in/],
+    ['codex not installed', { exe: null }, /codex not found/],
+  ];
+  const dir = tmp(); write(dir, 'rollout-a.jsonl', WEEKLY_IN_SECONDARY);
+  for (const [name, opts, why] of cases) {
+    const live = await appServerFetch({ exe: 'codex.exe', ...opts });
+    assert.match(live.error, why, name);
+    const r = await codexFetch({ sessionsDir: dir, appServer: () => appServerFetch({ exe: 'codex.exe', ...opts }) });
+    assert.deepStrictEqual([r.session, r.week, r.error], [13, 2, undefined], `${name} → the rollout`);
+  }
 });
