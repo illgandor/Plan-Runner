@@ -34,6 +34,17 @@ jobs:
       - name: Package the .vsix
         run: npx vsce package
 
+      # The Orca plugin goes to the `orca` branch BEFORE the Release exists, so the self-update
+      # check never sees a Release whose plugin isn't published yet (research 24 §7).
+      - name: Build the Orca plugin
+        run: npm run build:orca
+
+      - name: Publish the Orca plugin to the orca branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/publish-orca.js
+
       - name: Publish a single GitHub Release with the .vsix
         uses: softprops/action-gh-release@v2
         with:
