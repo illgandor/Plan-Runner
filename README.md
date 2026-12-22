@@ -215,6 +215,36 @@ For released builds the panel **self-updates** — it polls GitHub Releases and 
 side-load the newer `.vsix`. It's a **Windows-only** build right now (the `claude` binary is
 resolved from your PATH install, not bundled); cross-platform is a non-goal.
 
+## Plan Runner on Orca
+
+The same panel also runs as an [Orca](https://github.com/stablyai/orca) plugin (Orca
+1.4.315 or newer, below 1.5). One plugin drives every workspace you have open in Orca.
+
+**Install** from the `orca` branch of this repo:
+
+```
+orca plugin install illgandor/Plan-Runner --ref orca
+```
+
+Orca prints the plugin's permissions and a fingerprint. **Approve it in Orca** (Settings →
+Plugins, or re-run the command with `--approve <fingerprint>`). Then open the Plan Runner
+panel and toggle a master-plan workspace **On**.
+
+- **Updates.** The plugin updates itself from GitHub, only between steps: it lets the
+  current step finish, installs, and resumes the runs it stopped. Set **Updates** to
+  *Notify only* in the plugin's settings to get an **Update now** button instead. If a new
+  version asks for more permissions, it waits for you to approve it in Orca.
+- **Keep Orca's own Update behavior on Check** (Settings → Updates), not Install. Install
+  mode restarts Orca on its own, which kills a step mid-turn; that project then waits for
+  you with "the worker restarted mid-step".
+- **Either runtime works** — Orca's built-in Node or its Bun runtime.
+- **Settings are imported once from VS Code** the first time the plugin starts (the panel
+  says which). After that the two hosts keep separate settings. The presence token comes
+  across only when Orca keeps secrets in the OS keyring; otherwise the panel asks for it.
+- **Environment overrides are not read** on Orca: `PLANRUNNER_CLAUDE`, `PLANRUNNER_CODEX`,
+  `CLAUDE_CONFIG_DIR` and `CODEX_HOME` only work in the VS Code build. The `claude` and
+  `codex` CLIs are found on your PATH as usual.
+
 ## License
 
 [Apache-2.0](LICENSE) — repo source only. The `claude` binary is external (resolved from your
