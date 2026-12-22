@@ -1,0 +1,324 @@
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 0;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  color: var(--vscode-foreground);
+  background: var(--vscode-sideBar-background);
+}
+#app { display: flex; flex-direction: column; height: 100vh; position: relative; }
+/* P04-S08: visible keyboard focus (mouse clicks unaffected via :focus-visible). */
+button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px;
+}
+
+/* ---- Top controls ---- */
+.bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 8px; border-bottom: 1px solid var(--vscode-panel-border);
+}
+.bar select, .bar button {
+  font: inherit; color: var(--vscode-foreground);
+  background: var(--vscode-dropdown-background, var(--vscode-button-secondaryBackground, transparent));
+  border: 1px solid var(--vscode-dropdown-border, transparent);
+  border-radius: 4px; padding: 3px 8px; cursor: pointer;
+}
+/* P04-S07: Start + selects flex to fill whole rows, so the bar wraps into even rows at narrow width. */
+.bar select, .bar button.primary { flex: 1 1 88px; min-width: 88px; }
+.bar button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; }
+.bar button:hover { opacity: .9; }
+.bar .spacer { flex: 1; }
+.chip {
+  font-size: 11px; opacity: .8; padding: 2px 6px;
+  border: 1px solid var(--vscode-panel-border); border-radius: 10px; white-space: nowrap;
+}
+.bar .ver { font-size: 10px; opacity: .45; white-space: nowrap; margin-left: 2px; font-variant-numeric: tabular-nums; }
+/* ---- Usage meter (native <progress>; webview is Chromium so webkit pseudos suffice) ---- */
+.meter { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; font-size: 11px;
+  border-bottom: 1px solid var(--vscode-panel-border); }
+.meter .gauge { display: flex; align-items: center; gap: 6px; }
+/* The rule above is author-origin, so it BEATS the UA's [hidden]{display:none} — without this a
+   `.hidden = true` gauge row keeps rendering (Codex's per-model bar did, A-P16-05). D-075. */
+.meter .gauge[hidden] { display: none; }
+.meter .glabel { width: 48px; opacity: .8; }
+.meter .gpct { width: 34px; text-align: right; opacity: .85; font-variant-numeric: tabular-nums; }
+.meter progress { flex: 1; height: 8px; appearance: none; -webkit-appearance: none; border: none; border-radius: 4px; }
+.meter progress::-webkit-progress-bar { background: var(--vscode-editorWidget-background, rgba(127,127,127,.2)); border-radius: 4px; }
+.meter progress::-webkit-progress-value { background: var(--vscode-progressBar-background, #0e70c0); border-radius: 4px; }
+/* When this window's usage resets (P16-S03). Smaller than the row's 11px so it can never make the
+   gauge taller, and absent entirely when there is no clock. */
+.meter .grst { font-size: 10px; opacity: .6; white-space: nowrap; }
+/* Per-ROW, not per-meter: each bar has its own pause limit, so only the bar that trips colors. */
+.meter .gauge.warn progress::-webkit-progress-value { background: var(--vscode-inputValidation-warningBorder, #d7a500); }
+.meter .gauge.over progress::-webkit-progress-value { background: var(--vscode-inputValidation-errorBorder, #be1100); }
+.meter .gauge.inert { opacity: .5; }  /* a model-scoped limit that can't pause the picked model */
+.meter.stale .gauge { opacity: .45; } /* last poll failed — these numbers are frozen, not current */
+.meter.paused .glabel::after { content: ' ⏸'; }
+/* Why the meter has no reading — only shown when there is nothing to paint (P11 audit). */
+.meter .uerr { font-size: 10px; line-height: 1.35; opacity: .9;
+  color: var(--vscode-inputValidation-warningForeground, #d7a500); word-break: break-word; }
+
+.status { padding: 4px 10px; font-size: 12px; opacity: .85; border-bottom: 1px solid var(--vscode-panel-border); }
+.status.needs-you { color: var(--vscode-inputValidation-warningForeground, #d7a500); opacity: 1; font-weight: 600;
+  background: var(--vscode-inputValidation-warningBackground, #352a05);
+  border-left: 3px solid var(--vscode-inputValidation-warningBorder, #d7a500); padding-left: 7px; }
+/* Still running, but stuck and switching method (P22-S02) — informational, not a warning: it must
+   be tellable from `running` at a glance without reading as something the owner has to answer. */
+.status.diagnosing { color: var(--vscode-charts-blue, #3794ff); opacity: 1; font-weight: 600;
+  border-left: 3px solid var(--vscode-charts-blue, #3794ff); padding-left: 7px; }
+
+/* ---- Presence light (P10-S06) — advisory only, so it stays quiet ---- */
+.presence { padding: 3px 10px; font-size: 11px; opacity: .7; border-bottom: 1px solid var(--vscode-panel-border); }
+.presence.peer { color: var(--vscode-charts-green, #89d185); opacity: 1; }
+.presence.unknown { opacity: .45; }
+/* Other lanes (P26-S06) ride the presence look; the two quiet states (no branch / couldn't read) dim. */
+.lanes .lane.dim { opacity: .6; }
+.lanes .lanesteps { background: none; border: 0; padding: 0; font: inherit; color: var(--vscode-textLink-foreground);
+  cursor: pointer; text-decoration: underline dotted; }
+.lanes .laneids { padding-left: 12px; font-family: var(--vscode-editor-font-family); }
+
+/* ---- Messages ---- */
+#log { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.msg { padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+/* Timeline look (P25-S02, §Chat timeline): the prompt is an outlined box, the reply sits on the panel. */
+.msg.user { background: var(--vscode-input-background); color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-panel-border); align-self: stretch; }
+.msg.assistant { padding-left: 0; padding-right: 0; }
+.msg.system { font-size: 12px; opacity: .7; align-self: center; text-align: center; }
+/* Step-transition chip: centered badge label with thin rules flanking it (P04-S06). */
+.msg.step { align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.msg.step::before, .msg.step::after { content: ""; flex: 1; height: 1px; background: var(--vscode-panel-border); }
+.step-label { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+  background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); white-space: nowrap; }
+.msg.error { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); }
+
+/* Rendered markdown (P04-S01): tight block spacing, real code blocks. */
+.msg.assistant p { margin: 4px 0; }
+.msg.assistant h1, .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 { margin: 8px 0 4px; line-height: 1.3; }
+.msg.assistant h1 { font-size: 1.3em; } .msg.assistant h2 { font-size: 1.2em; }
+.msg.assistant h3 { font-size: 1.1em; } .msg.assistant h4 { font-size: 1em; }
+.msg.assistant ul, .msg.assistant ol { margin: 4px 0; padding-left: 20px; }
+.msg.assistant li { margin: 2px 0; }
+.msg.assistant a { color: var(--vscode-textLink-foreground); }
+.msg.assistant code { font-family: var(--vscode-editor-font-family, monospace); font-size: .92em;
+  background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.18)); padding: 1px 4px; border-radius: 3px; }
+.msg.assistant pre { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.18));
+  border-radius: 6px; padding: 8px 10px; margin: 6px 0; overflow-x: auto; }
+.msg.assistant pre code { background: none; padding: 0; border-radius: 0; white-space: pre;
+  font-family: var(--vscode-editor-font-family, monospace); }
+/* GFM tables + code-copy button (P09-S13). */
+.msg.assistant table, .helpview table { border-collapse: collapse; margin: 6px 0; display: block; overflow-x: auto; }
+.msg.assistant th, .msg.assistant td, .helpview th, .helpview td {
+  border: 1px solid var(--vscode-panel-border); padding: 3px 8px; text-align: left; }
+.msg.assistant th, .helpview th { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.18)); font-weight: 600; }
+.msg.assistant pre, .helpview pre { position: relative; }
+.code-copy { position: absolute; top: 4px; right: 4px; padding: 1px 6px; font: inherit; font-size: 11px;
+  cursor: pointer; opacity: 0; transition: opacity .1s; border-radius: 4px;
+  border: 1px solid var(--vscode-panel-border); color: var(--vscode-foreground);
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background)); }
+pre:hover .code-copy, .code-copy:focus { opacity: 1; }
+
+/* Greeting splash: Workspace line + logo, in normal flow so chat scrolls it away. */
+.splash { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 4px 0 2px; }
+.splash-line { font-size: 12px; opacity: .7; }
+.splash-logo { max-width: 100%; max-height: 160px; height: auto; opacity: .95; }
+
+details.think, details.tool { margin-top: 6px; font-size: 12px; opacity: .85; }
+details.tool + details.tool { margin-top: 2px; }   /* consecutive tool rows sit tight */
+/* Tool status dot (P25-S02): running pulses muted, ok green, err red — tokens only (D-112). */
+.tool-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; vertical-align: middle;
+  background: var(--vscode-foreground); }
+details.tool.running .tool-dot { animation: dot-pulse 1.2s ease-in-out infinite; }
+details.tool.ok .tool-dot { background: var(--vscode-charts-green); }
+details.tool.err .tool-dot { background: var(--vscode-inputValidation-errorBorder); }
+@keyframes dot-pulse { 0%, 100% { opacity: .5 } 50% { opacity: .15 } }
+details.think summary { cursor: pointer; opacity: .7; }
+.think-body, .tool-body { white-space: pre-wrap; margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--vscode-panel-border); }
+.tool-name { font-family: var(--vscode-editor-font-family, monospace); }
+.tool-target { font-family: var(--vscode-editor-font-family, monospace); opacity: .6; } /* path/command in summary (P04-S03) */
+.tool-meta { opacity: .5; font-variant-numeric: tabular-nums; } /* trailing summary: "3 lines", "+2 −1" (P25-S04) */
+.todo-item.completed { opacity: .6; text-decoration: line-through; } /* TodoWrite checklist (P25-S04) */
+/* An agent's rows sit on a left rail under its row (P25-S05); nested rows don't re-dim. */
+.agent-body { margin: 2px 0 2px 3px; padding-left: 10px; border-left: 2px solid var(--vscode-panel-border); }
+.agent-body details.tool { opacity: 1; }
+/* Ask (P27-S04): a small button in an agent row's summary; the box and answers sit under the row. */
+.ask-btn { margin-left: 6px; font: inherit; font-size: 11px; padding: 0 6px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.ask-btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.ask { margin: 4px 0 2px 3px; padding-left: 10px; border-left: 2px solid var(--vscode-panel-border); }
+.ask-line { display: flex; gap: 4px; }
+.ask-line[hidden] { display: none; }   /* author display beats the UA [hidden] rule */
+.ask-input { flex: 1; font: inherit; padding: 2px 6px; border-radius: 4px; color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+.ask-send { font: inherit; padding: 2px 8px; border-radius: 4px; cursor: pointer; color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background); border: none; }
+.ask-wait { opacity: .6; font-style: italic; }
+.ask-answer { margin: 2px 0 4px; }
+.ask-answer.err { color: var(--vscode-errorForeground); }
+.review-note { margin-top: 6px; font-size: 12px; opacity: .8; font-family: var(--vscode-editor-font-family, monospace); }
+.turn-stats { margin-top: 6px; font-size: 11px; opacity: .55; font-variant-numeric: tabular-nums; } /* per-turn stats (P09-S14) */
+.tool-body .more { display: block; margin-top: 4px; font: inherit; cursor: pointer; padding: 1px 6px;
+  color: var(--vscode-textLink-foreground); background: transparent; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+/* Inline red/green edit diff (P04-S02) — line-based, VS Code diff bg tokens. */
+.diff { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--vscode-panel-border);
+  font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; }
+.diff-path { opacity: .7; margin-bottom: 2px; }
+.path-link { color: var(--vscode-textLink-foreground); cursor: pointer; text-decoration: none; } /* P09-S12 */
+.path-link:hover { text-decoration: underline; }
+.diff-line { padding: 0 4px; }
+.diff-line.del { background: var(--vscode-diffEditor-removedTextBackground); }
+.diff-line.add { background: var(--vscode-diffEditor-insertedTextBackground); }
+.diff-more { opacity: .7; padding: 2px 4px; }
+
+.perm {
+  align-self: stretch; padding: 10px; border-radius: 8px;
+  background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-focusBorder);
+}
+.perm .tool { font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; margin: 6px 0; opacity: .9; }
+.perm .row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.perm-count { flex: 0 0 auto; font-size: 12px; opacity: .8; font-variant-numeric: tabular-nums; }
+.perm button { flex: 1; padding: 5px; border-radius: 4px; cursor: pointer; border: 1px solid var(--vscode-panel-border); font: inherit; }
+.perm button.allow { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; }
+/* AskUserQuestion option buttons (P06-S07) */
+.perm-q { margin: 8px 0; }
+.perm-qchip { display: inline-block; padding: 1px 7px; margin-bottom: 4px; border-radius: 9px; font-size: 11px;
+  background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.perm-qlabel { margin-bottom: 4px; }
+.perm-opts { display: flex; flex-direction: column; gap: 6px; }
+.perm-opt { display: flex; flex-direction: column; gap: 2px; }
+.perm-opt button { align-self: flex-start; flex: 0 1 auto; }
+.perm-odesc { font-size: 12px; opacity: .7; margin-left: 2px; }
+.perm-other { padding: 4px 6px; border-radius: 4px; border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit; }
+.perm-other.sel { border-color: var(--vscode-focusBorder); }
+.perm button.sel { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; }
+.perm button:disabled { opacity: .5; cursor: default; }
+/* Deactivated card after Stop/Abort (P09-S02): read-only history, no live request behind it */
+.perm.ended { border-color: var(--vscode-panel-border); opacity: .7; }
+.perm-ended { margin-top: 8px; font-size: 12px; font-style: italic; opacity: .7; }
+
+/* ---- Composer ---- */
+.composer { position: relative; border-top: 1px solid var(--vscode-panel-border); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+
+/* Jump-to-latest button (P04-S05) — floats above the composer while the log is scrolled up. */
+.jump {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 4px); z-index: 5;
+  font: inherit; font-size: 11px; padding: 3px 12px; border-radius: 12px; cursor: pointer;
+  background: var(--vscode-button-background); color: var(--vscode-button-foreground);
+  border: 1px solid transparent; box-shadow: 0 2px 8px rgba(0,0,0,.35);
+}
+.jump:hover { opacity: .9; }
+
+/* In-panel help view (P08-S02) — full-panel scrollable overlay, self-contained. */
+.helpview {
+  position: absolute; inset: 0; z-index: 10; overflow-y: auto;
+  padding: 12px 16px 24px; line-height: 1.5;
+  background: var(--vscode-sideBar-background); color: var(--vscode-foreground);
+}
+.helpview .help-bar { display: flex; justify-content: flex-end; position: sticky; top: -12px;
+  padding: 4px 0; margin: -12px 0 4px; background: var(--vscode-sideBar-background); }
+.helpview .help-close { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px;
+  cursor: pointer; border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.helpview .help-close:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.15)); }
+.helpview .help-logo { display: block; margin: 0 auto 8px; max-width: 100%; max-height: 120px; height: auto; opacity: .95; }
+.helpview h1 { font-size: 1.3em; margin: 6px 0 4px; text-align: center; }
+.helpview h2 { font-size: 1.15em; margin: 14px 0 4px; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 2px; }
+.helpview p { margin: 4px 0; }
+.helpview ul { margin: 4px 0; padding-left: 20px; }
+.helpview li { margin: 3px 0; }
+.helpview code { font-family: var(--vscode-editor-font-family, monospace); font-size: .92em;
+  background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.18)); padding: 1px 4px; border-radius: 3px; }
+
+/* In-composer MCP popover — floats above the composer, not a modal (P02-S07) */
+.mcpmenu {
+  position: absolute; left: 8px; right: 8px; bottom: calc(100% - 4px); z-index: 5;
+  max-height: 260px; overflow-y: auto; padding: 8px;
+  background: var(--vscode-editorWidget-background); color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-focusBorder); border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35);
+}
+.mcpmenu .mcp-head { font-size: 12px; font-weight: 600; opacity: .8; margin-bottom: 6px; }
+.mcpmenu .mcp-empty { font-size: 12px; opacity: .7; padding: 4px 0; }
+.mcpmenu .mcp-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.mcpmenu .mcp-name { flex: 1; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; }
+.mcpmenu .mcp-status { font-size: 11px; opacity: .7; }
+.mcpmenu .mcp-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--vscode-panel-border); }
+.mcpmenu button { font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.mcpmenu button:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.15)); }
+.mcpmenu .set-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.mcpmenu .set-label { flex: 1; font-size: 12px; }
+.mcpmenu .set-row input { width: 84px; font: inherit; font-size: 12px; padding: 2px 4px; border-radius: 4px;
+  background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+.composer textarea {
+  width: 100%; resize: vertical; min-height: 46px; max-height: 200px;
+  font: inherit; color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 6px; padding: 8px;
+}
+/* Activity line (P25-S06): above the input while a turn is live or agents run in the background. */
+.activity { font-size: .9em; color: var(--vscode-descriptionForeground); }
+.actstar { color: var(--vscode-textLink-foreground); animation: star-pulse 1.6s ease-in-out infinite; }
+@keyframes star-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+.composer .row { display: flex; gap: 6px; align-items: center; }
+.composer button { font: inherit; padding: 5px 12px; border-radius: 6px; cursor: pointer; border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.composer button.send { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; margin-left: auto; }
+
+/* ---- HACKER MODE (undocumented): finalizeQuietSeconds === 69 puts `hacker` on <body>. ----
+   Skin only — every rule above already reads --vscode-* tokens, so redefining the tokens on
+   body.hacker repaints the entire panel (bars, meter, popovers, diffs) with no rules of its own. */
+body.hacker {
+  --vscode-font-family: "Lucida Console", Consolas, "Courier New", monospace;
+  --vscode-editor-font-family: "Lucida Console", Consolas, "Courier New", monospace;
+  --vscode-foreground: #00ff41;
+  --vscode-sideBar-background: #000;
+  --vscode-editor-background: rgba(0,14,0,.55);   /* only .msg.assistant reads this — lets the rain
+                                                     show behind message bubbles instead of masking it */
+  --vscode-editorWidget-background: #050d05; --vscode-input-background: #000;
+  --vscode-dropdown-background: #000; --vscode-dropdown-border: #00b32c;
+  --vscode-input-foreground: #00ff41; --vscode-input-border: #00b32c;
+  --vscode-panel-border: #00752a; --vscode-focusBorder: #00ff41;
+  --vscode-button-background: #003b12; --vscode-button-foreground: #00ff41;
+  --vscode-badge-background: #00ff41; --vscode-badge-foreground: #000;
+  --vscode-textLink-foreground: #7cff9e; --vscode-charts-green: #00ff41;
+  --vscode-progressBar-background: #00ff41;
+  --vscode-textCodeBlock-background: #061206;
+  --vscode-list-hoverBackground: #06210c;
+  --vscode-inputValidation-warningForeground: #ffd400;
+  --vscode-inputValidation-warningBackground: #1a1500; --vscode-inputValidation-warningBorder: #ffd400;
+  --vscode-inputValidation-errorBackground: #1e0000; --vscode-inputValidation-errorBorder: #ff3b3b;
+  --vscode-diffEditor-removedTextBackground: rgba(255,59,59,.22);
+  --vscode-diffEditor-insertedTextBackground: rgba(0,255,65,.18);
+  background: #000; text-shadow: 0 0 6px rgba(0,255,65,.45);   /* phosphor bloom */
+  letter-spacing: .3px;
+}
+/* CRT scanlines + a slow flicker. Overlay only — pointer-events:none so nothing is unclickable,
+   and the flicker is deliberately shallow: this panel runs unattended all night. */
+body.hacker #app::after {
+  content: ""; position: absolute; inset: 0; z-index: 100; pointer-events: none;
+  background: repeating-linear-gradient(rgba(0,0,0,.28) 0 1px, transparent 1px 3px);
+  animation: crt 5.5s ease-in-out infinite;
+}
+@keyframes crt { 0%,100% { opacity: .85 } 47% { opacity: .72 } 52% { opacity: .95 } }
+body.hacker .status::after { content: " \2588"; animation: blink 1.06s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0 } }
+/* Matrix rain. The width/height are NOT redundant with inset:0 — <canvas> is a replaced element,
+   so an absolutely/fixed positioned one with `width:auto` uses its INTRINSIC size and ignores
+   right/bottom entirely (CSS 2.1 10.3.8 / 10.6.5). Without them it renders at the canvas default
+   300x150 in the top-left corner, which reads as a band across the usage meter. Layering is
+   explicit (canvas 0, sections 1) rather than a negative z-index, which needed #app to be a
+   stacking context. Low opacity because the panel's sections are transparent over it: the rain
+   sits under live text you actually have to read at 3am. */
+#rain { display: none; }
+body.hacker #rain {
+  display: block; position: fixed; inset: 0; width: 100%; height: 100%;
+  z-index: 0; pointer-events: none; opacity: .16;
+}
+body.hacker .bar, body.hacker .meter, body.hacker .status,
+body.hacker .presence, body.hacker #log, body.hacker .composer { position: relative; z-index: 1; }
+/* The composer stays a solid block — the rain covers everything above it, not the typing area. */
+body.hacker .composer { background: #000; }
+/* BIOS dump: left-aligned and pre-wrapped, unlike the centered .msg.system it borrows from. */
+body.hacker .msg.boot { align-self: stretch; text-align: left; white-space: pre; overflow-x: auto; opacity: .95; }

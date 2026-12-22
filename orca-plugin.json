@@ -1,0 +1,222 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "plan-runner",
+  "name": "Plan Runner",
+  "version": "0.7.0",
+  "description": "Autonomously drives a master-plan project — one fresh Claude context window per step — on your Claude subscription.",
+  "author": {
+    "name": "Not a Cult LLC"
+  },
+  "repository": "https://github.com/illgandor/Plan-Runner",
+  "license": "Apache-2.0",
+  "engines": {
+    "orca": ">=1.4.315"
+  },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Plan Runner",
+        "icon": "play",
+        "alignment": "left",
+        "tooltip": "Plan Runner: Toggle Auto-Run for this Workspace",
+        "command": "planRunner.toggle"
+      }
+    ],
+    "panels": [
+      {
+        "id": "panel",
+        "title": "Plan Runner",
+        "icon": "rocket",
+        "entry": "panel/index.html",
+        "whenHidden": "keep"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "commands": [
+      {
+        "id": "planRunner.toggle",
+        "title": "Plan Runner: Toggle Auto-Run for this Workspace"
+      },
+      {
+        "id": "planRunner.start",
+        "title": "Plan Runner: Start"
+      },
+      {
+        "id": "planRunner.stop",
+        "title": "Plan Runner: Stop"
+      },
+      {
+        "id": "planRunner.breakClaim",
+        "title": "Plan Runner: Break a Step Claim (the other driver's)"
+      },
+      {
+        "id": "planRunner.installSkills",
+        "title": "Plan Runner: Reinstall master-plan + next-step Skills"
+      },
+      {
+        "id": "planRunner.reloadPanel",
+        "title": "Plan Runner: Reload Panel"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pauseThresholdPct",
+        "title": "Pause at session usage %",
+        "type": "integer",
+        "default": 90,
+        "minimum": 10,
+        "maximum": 100,
+        "description": "Pause the loop when SESSION usage reaches this % (applies to all projects)."
+      },
+      {
+        "key": "pauseWeekThresholdPct",
+        "title": "Pause at weekly usage %",
+        "type": "integer",
+        "default": 90,
+        "minimum": 10,
+        "maximum": 100,
+        "description": "Pause the loop when WEEKLY (all models) usage reaches this %. Each limit pauses the same way; the loop only resumes once every limit is back under."
+      },
+      {
+        "key": "pauseFableThresholdPct",
+        "title": "Pause at per-model weekly usage %",
+        "type": "integer",
+        "default": 90,
+        "minimum": 10,
+        "maximum": 100,
+        "description": "Pause the loop when the per-model WEEKLY usage (Fable) reaches this %. Applies only while the run's model is that model — it never holds a run on a different one."
+      },
+      {
+        "key": "usagePollSeconds",
+        "title": "Usage poll (seconds)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 10,
+        "maximum": 3600,
+        "description": "How often (seconds) to poll `claude /usage` for the meter."
+      },
+      {
+        "key": "finalizeQuietSeconds",
+        "title": "Quiet time before the next step (seconds)",
+        "type": "integer",
+        "default": 120,
+        "minimum": 0,
+        "maximum": 600,
+        "description": "After a step finishes, wait for this many seconds of no activity before starting the next step — gives the session time to commit/push and leaves its summary on screen. 0 = advance immediately."
+      },
+      {
+        "key": "maxTurns",
+        "title": "Max turns per step",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Optional per-step turn ceiling. When >0, a step that loops tools without ending its turn is halted at this many turns and drops to needs-you. 0 = no cap (default)."
+      },
+      {
+        "key": "maxStepsPerRun",
+        "title": "Max steps per run",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Optional ceiling on how many steps one ON run completes. When >0, the run stops cleanly between steps once this many have finished. 0 = unlimited (default)."
+      },
+      {
+        "key": "stopAtTime",
+        "title": "Stop at time (HH:MM)",
+        "type": "string",
+        "default": "",
+        "maxLength": 5,
+        "placeholder": "HH:MM",
+        "description": "Optional wall-clock stop time in 24h \"HH:MM\". When set, the run stops cleanly between steps at/after this time (next occurrence if it's already past when the run starts). Empty = off (default)."
+      },
+      {
+        "key": "stallNotifySeconds",
+        "title": "Stall notice (seconds)",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 3600,
+        "description": "Optional mid-turn stall watchdog. When >0, a live turn that produces no output for this many seconds fires one notification + panel line so a hung stream is visible before morning. Notify-only — the turn is never killed or altered. 0 = off (default)."
+      },
+      {
+        "key": "autoSkipQuestionSeconds",
+        "title": "Auto-skip questions (seconds)",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 3600,
+        "description": "Optional auto-skip for question cards (AskUserQuestion only, never permissions). When >0, an unattended question card shows a countdown and auto-Skips at zero so overnight runs never strand on a question. Any interaction with the card cancels the countdown. 0 = off (default)."
+      },
+      {
+        "key": "presenceUrl",
+        "title": "Presence server URL",
+        "type": "string",
+        "default": "",
+        "placeholder": "http://raspberrypi.local:8787",
+        "description": "Optional presence server base URL for the advisory \"who else is working on this project\" light. Needs the presence token too (asked for in the panel). Empty = off (default); presence is entirely dark when off."
+      },
+      {
+        "key": "presenceName",
+        "title": "Presence display name",
+        "type": "string",
+        "default": "",
+        "description": "Display name shown to your presence peers. Empty = fall back to your git user.name, else \"someone\". Never send an email address."
+      },
+      {
+        "key": "updateMode",
+        "title": "Updates",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "notify"
+        ],
+        "enumLabels": [
+          "Install between steps",
+          "Notify only"
+        ],
+        "description": "How Plan Runner updates itself from GitHub. It never updates in the middle of a step."
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}

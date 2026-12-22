@@ -1,0 +1,69 @@
+/* The 33 --vscode-* names chat.css reads, defined from Orca's frame tokens (research 23 §2), so
+   chat.css ships unchanged. Loaded before chat.css. Where Orca exposes no twin, a fixed colour per
+   html.dark / html.light, or a color-mix() of an Orca token. */
+:root {
+  --vscode-panel-border: var(--orca-border);
+  --vscode-foreground: var(--orca-foreground);
+  --vscode-editor-font-family: var(--orca-font-mono);
+  --vscode-button-foreground: var(--orca-primary-foreground);
+  --vscode-button-background: var(--orca-primary);
+  --vscode-input-background: var(--orca-background);
+  --vscode-textCodeBlock-background: var(--orca-muted);
+  --vscode-sideBar-background: var(--orca-background);
+  --vscode-input-foreground: var(--orca-foreground);
+  --vscode-focusBorder: var(--orca-ring);
+  --vscode-editorWidget-background: var(--orca-popover);
+  --vscode-inputValidation-errorBorder: var(--orca-destructive);
+  --vscode-input-border: var(--orca-input);
+  --vscode-list-hoverBackground: var(--orca-accent);
+  --vscode-badge-foreground: var(--orca-secondary-foreground);
+  --vscode-badge-background: var(--orca-secondary);
+  --vscode-progressBar-background: var(--orca-primary);
+  --vscode-inputValidation-errorBackground: color-mix(in srgb, var(--orca-destructive) 20%, var(--orca-background));
+  --vscode-font-size: 13px;
+  --vscode-font-family: var(--orca-font-sans);
+  --vscode-errorForeground: var(--orca-destructive);
+  --vscode-dropdown-border: var(--orca-input);
+  --vscode-dropdown-background: var(--orca-background);
+  --vscode-diffEditor-removedTextBackground: color-mix(in srgb, var(--orca-destructive) 20%, transparent);
+  --vscode-descriptionForeground: var(--orca-muted-foreground);
+  --vscode-button-secondaryBackground: var(--orca-secondary);
+  --vscode-inputValidation-warningBackground: color-mix(in srgb, #d7a500 15%, var(--orca-background));
+}
+:root, html.dark {
+  --vscode-textLink-foreground: #3794ff;
+  --vscode-inputValidation-warningForeground: #d7a500;
+  --vscode-inputValidation-warningBorder: #d7a500;
+  --vscode-charts-green: #89d185;
+  --vscode-charts-blue: #3794ff;
+  --vscode-diffEditor-insertedTextBackground: rgba(46, 160, 67, .22);
+}
+html.light {
+  --vscode-textLink-foreground: #006ab1;
+  --vscode-inputValidation-warningForeground: #8a6a00;
+  --vscode-inputValidation-warningBorder: #b38600;
+  --vscode-charts-green: #388a34;
+  --vscode-charts-blue: #1a85ff;
+  --vscode-diffEditor-insertedTextBackground: rgba(46, 160, 67, .18);
+}
+
+/* forms.js (S16): the worker's dialogs as an in-panel overlay, and the read-only MCP config. */
+.orca-overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .45); }
+.orca-form { width: min(420px, calc(100% - 24px)); padding: 12px; border-radius: 8px;
+  background: var(--vscode-editorWidget-background); color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-focusBorder); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
+.orca-form-title { font-weight: 600; margin-bottom: 6px; }
+.orca-form-text { margin: 0 0 8px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; }
+.orca-form-field { display: block; font-size: 12px; margin: 6px 0; }
+.orca-form-field input { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 4px 6px;
+  font: inherit; border-radius: 4px; background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); }
+.orca-form-error { min-height: 1em; margin: 4px 0; font-size: 12px; color: var(--vscode-errorForeground); }
+.orca-form-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.orca-form-actions button { font: inherit; padding: 3px 10px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+.orca-form-actions button.primary { background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground); border-color: transparent; }
+.orca-mcp-config { margin: 0; max-height: 180px; overflow: auto; font-size: 11px; white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family, monospace); }
