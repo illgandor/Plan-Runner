@@ -84,4 +84,4 @@ function start(context) {
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
 }
 
-module.exports = { start, semverGt, checkAndUpdate };
+module.exports = { start, semverGt, checkAndUpdate, ghGetJson };
