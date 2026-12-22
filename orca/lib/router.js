@@ -16,6 +16,7 @@ const { formId } = require('./replay');
 const { validate } = require('../panel/forms');
 
 const ENGINES = ['claude', 'codex'];
+const ACCOUNT_FORMS = new Set(['presenceToken', 'updateNow']); // answered with no project focused
 
 function defaults() {
   return {
@@ -37,6 +38,7 @@ function defaults() {
     resetText: require('../../src/usage').resetText,
     settingSpec: require('../../src/settings-spec'),
     autoReviewMsg: () => require('../../src/codex').AUTO_REVIEW_UNAVAILABLE_MSG,
+    updateNow: () => {}, // main.mjs passes the self-updater's (S21)
   };
 }
 
@@ -302,12 +304,13 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     breakClaimConfirm: breakConfirm,
     async presenceToken(p, m) { if (!validate('presenceToken', m)) await settings.setToken(String(m.token).trim()); },
     attach() {}, // the panel opened the picker itself; nothing to do here
+    updateNow: () => d.updateNow(), // the notify-mode banner's button (S21) — the updater refuses while runs live
   };
   async function answerForm(p, m) {
     const name = String(m.form || '');
     if (p) projects.record(p).replay.answer(formId(name));
     if (m.cancelled) { if (name === 'breakClaimConfirm') breaks.delete(p); return; }
-    if (!Object.hasOwn(forms, name) || (!p && name !== 'presenceToken')) return; // the token is account-wide
+    if (!Object.hasOwn(forms, name) || (!p && !ACCOUNT_FORMS.has(name))) return;
     await forms[name](p, m);
   }
 

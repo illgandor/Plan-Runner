@@ -10,6 +10,7 @@ import stateLib from './lib/state.js';
 import importLib from './lib/import-vscode.js';
 import statusLib from './lib/status.js';
 import notifyLib from './lib/notify.js';
+import updaterLib from './lib/updater.js';
 import session from '../src/session.js';
 import codex from '../src/codex.js';
 import usageLib from '../src/usage.js';
@@ -24,6 +25,7 @@ const { createState } = stateLib;
 const { importVscode, importLine } = importLib;
 const { createStatus } = statusLib;
 const { createNotify } = notifyLib;
+const { wireUpdater } = updaterLib;
 const { usageFor } = usageLib;
 const USAGE_KEYS = ['pauseThresholdPct', 'pauseWeekThresholdPct', 'pauseFableThresholdPct', 'usagePollSeconds'];
 // Stamped by scripts/build-orca.js from package.json (esbuild `define`).
@@ -52,7 +54,9 @@ export default function activate(orca) {
   const settings = createSettings({ orca });
   // One record per project path; the one engine sink routes by payload.id to the focused project.
   const projects = createProjects({ orca, post: (item) => batcher.push(item), settings, notify,
-    state: createState({ storage: orca.storage }), onStatus: (rec, others) => bar.show(rec, others) });
+    state: createState({ storage: orca.storage }),
+    // Every run change also re-evaluates a pending self-update (S21): the boundary is a run ending.
+    onStatus: (rec, others) => { bar.show(rec, others); guard(() => update?.poke(), 'update.poke')(); } });
   shell = projects;
   session.setSink(guard(projects.sink, 'session.sink'));
   // extension.js usageConfig(): both engines' meters read the same three limits and poll cadence.
@@ -61,14 +65,26 @@ export default function activate(orca) {
       fableThreshold: settings.get('pauseFableThresholdPct'), pollSec: settings.get('usagePollSeconds') };
     for (const e of ['claude', 'codex']) usageFor(e).setConfig(cfg);
   };
-  let importNote = null; // the one-time "Imported N settings" line, said on the first panel `ready`
+  // One-time lines ("Imported N settings", "Updated to vX — resumed N run(s)") said on the next panel
+  // `ready`; the self-update banner is re-said on every `ready` until its state moves on (S21).
+  const notes = [];
+  let banner = null;
+  let update = null;
   // Settings first (everything reads them), then the once-only import, then projects + their state.
   // Each part is guarded alone: a failed import must not leave the projects unattached.
   const init = (async () => {
     await guard(settings.load, 'settings.load')();
-    importNote = importLine(await guard(() => importVscode({ orca, settings }), 'import:vscode')());
+    const imported = importLine(await guard(() => importVscode({ orca, settings }), 'import:vscode')());
+    if (imported) notes.push(imported);
     guard(applyUsage, 'usage.setConfig')();
     await guard(projects.attach, 'projects.attach')();
+    // Self-update (S21, research 24 §4): after attach, because hydrate() reads the resume note
+    // that begin() then acts on and deletes. Only the resume is awaited; checks run in the background.
+    update = wireUpdater({ version: VERSION, projects, storage: orca.storage, settings,
+      say: (item) => { banner = item; if (item) batcher.push(item); },
+      note: (text) => { notes.push(text); batcher.push({ kind: 'info', text }); },
+      every: (fn, ms) => setInterval(guard(fn, 'update.check'), ms) });
+    await guard(update.begin, 'update.begin')();
   })();
   // D-043 on Orca (S14): the shown page pings `panel.ping` every 20 s; 45 s of silence = hidden.
   const visibility = createVisibility({
@@ -89,13 +105,16 @@ export default function activate(orca) {
   // focused project; the 6 manifest commands act on the focused project too. What the router posts
   // lands in the focused project's replay buffer (S11); `send` is for what a reload re-derives.
   const router = createRouter({ orca, projects, settings, version: VERSION,
+    // Fire-and-forget: a successful update never returns (Q7), so the panel's `msg` must not wait on it.
+    updateNow: () => { guard(() => update?.updateNow(), 'update.now')(); },
     post: (item) => projects.postFor(projects.focused(), item), send: (item) => batcher.push(item) });
   orca.panels.handle('msg', guard(async (m) => {
     await init;
     const p = projects.focused();
     await router.route(p, m);
     if (m && m.type === 'ready') {
-      if (importNote) { projects.postFor(p, { kind: 'info', text: importNote }); importNote = null; }
+      for (const text of notes.splice(0)) projects.postFor(p, { kind: 'info', text });
+      if (banner) batcher.push(banner);
       // Re-asked on every load until answered (S16 renders the form and hands the answer to setToken).
       if (settings.needsToken()) batcher.push({ kind: 'form', form: 'presenceToken', text: settings.tokenWhy() });
     }

@@ -15,11 +15,11 @@
   };
   const TITLE = {
     turnOnAndStart: 'Plan Runner is Off', breakClaim: 'Break a Step Claim', breakClaimConfirm: 'Break the claim?',
-    laneName: 'Name your lane', presenceToken: 'Presence token', attach: 'Attach files',
+    laneName: 'Name your lane', presenceToken: 'Presence token', attach: 'Attach files', updateNow: 'Plan Runner update',
   };
   const SUBMIT = {
     turnOnAndStart: 'Turn On & Start', breakClaim: 'Next', breakClaimConfirm: 'Break claim',
-    laneName: 'Save & Start', presenceToken: 'Save', attach: 'Choose files…',
+    laneName: 'Save & Start', presenceToken: 'Save', attach: 'Choose files…', updateNow: 'Update now',
   };
 
   // → the first missing field's error, or null. A form with no fields always validates.
