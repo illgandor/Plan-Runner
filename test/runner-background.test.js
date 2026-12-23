@@ -195,3 +195,52 @@ test('(e) a foreground-only step emits exactly the pre-S01 event sequence', asyn
     assert.deepStrictEqual(s.calls.map((c) => c.kind), ['start', 'chat', 'stop']);
   } finally { s.restore(); }
 });
+
+// The plan-boundary close-out (2026-12-23): it started the gates as one background Bash, said "I'll
+// finish the audit when they report", and the runner stopped the session and reported Plan complete.
+const pointer = (p, next) => fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), `## ▶ NEXT STEP\nNEXT: ${next}\n`);
+
+test('(f) a plan close-out with background tasks live is waited for, then ends as before', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const s = stubSession();
+  try {
+    const p = tempProject();
+    pointer(p, 'PLAN COMPLETE');
+    const r = runner(p);
+    r.start(); await flush();
+    s.push({ type: 'background-tasks', taskIds: ['k1'] }, text('The gates are still running.'), result());
+    await tick(t, 0);
+    assert.strictEqual(s.calls.filter((c) => c.kind === 'stop').length, 0, 'the gates are not killed');
+    assert.strictEqual(r.log.filter(([n]) => n === 'done').length, 0, 'not "Plan complete" yet');
+    assert.strictEqual(statuses(r).at(-1).detail, 'PLAN COMPLETE: waiting on 1 background agent(s)');
+    // The gates report; the hand-back turn closes the plan.
+    pointer(p, 'none');
+    s.push({ type: 'background-tasks', taskIds: [] }, text('Plan closed.'), result());
+    await tick(t, 0);
+    assert.deepStrictEqual(s.calls.map((c) => c.kind), ['start', 'stop'], 'one close-out session, then torn down');
+    assert.strictEqual(r.log.at(-1)[0], 'done');
+  } finally { s.restore(); }
+});
+
+test('(g) the idle cap on a plan close-out → needs-you with the session alive, never "Plan complete"', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const s = stubSession();
+  try {
+    const p = tempProject();
+    pointer(p, 'PLAN COMPLETE');
+    const r = runner(p);
+    r.bgIdleMs = 1000;
+    r.start(); await flush();
+    s.push({ type: 'background-tasks', taskIds: ['k1'] }, result());
+    await tick(t, 1000); await tick(t, 0);
+    assert.strictEqual(r.needsYou, true);
+    assert.strictEqual(s.calls.filter((c) => c.kind === 'stop').length, 0, 'a slow gate keeps running');
+    assert.strictEqual(r.log.filter(([n]) => n === 'done').length, 0);
+    // It reports after the cap: the needs-you lifts and the close-out finishes by itself.
+    pointer(p, 'none');
+    s.push({ type: 'background-tasks', taskIds: [] }, text('Plan closed.'), result());
+    await tick(t, 0);
+    assert.strictEqual(r.needsYou, false);
+    assert.strictEqual(r.log.at(-1)[0], 'done');
+  } finally { s.restore(); }
+});

@@ -797,6 +797,15 @@ class Runner extends EventEmitter {
       this._bgTimer = null;
       if (gen !== this._gen || this.paused) return;
       this._bgTasks.clear();
+      // A plan close-out has no "judged as today" that waits: _onTurnEnd would stop it and report Plan
+      // complete. Ask instead; the session stays alive, so a slow gate's report still finishes it.
+      if (this._planSession) {
+        this._turnLive = false;
+        this.needsYou = true;
+        this._needsYouAt = this.now();
+        return this.emit('status', { state: 'needs-you', step: stepId,
+          detail: `${stepId}: the close-out went quiet waiting on background work — answer in the panel, or Stop` });
+      }
       this._onTurnEnd(stepId, gen, false);
     }, this.bgIdleMs);
   }
@@ -838,6 +847,12 @@ class Runner extends EventEmitter {
     // the pointer via _runNext — it names a new step (continue), 'none' (finish), or still
     // PLAN COMPLETE with _advancedPlan set (finish, no re-run). No settle/git guard here.
     if (this._planSession) {
+      // §Background tasks: the close-out audit runs its gates in the background, and stopping the
+      // session kills them. Still PLAN COMPLETE with tasks live = still working, as for a step.
+      if (!isError && this._bgTasks.size
+        && /^PLAN COMPLETE/i.test(readPointer(this.project.path, this.project.lane) || '')) {
+        return this._waitBackground(stepId, gen);
+      }
       this._planSession = false;
       this._provider.stop(this.id);
       // An errored close-out must NOT be read as "Plan complete" — retry the master-plan session

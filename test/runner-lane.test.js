@@ -390,12 +390,12 @@ test('a shared pointer with no leading step id never claims', async (t) => {
   } finally { h.restore(); }
 });
 
-test('all five readPointer call sites pass a lane', async () => {
+test('all six readPointer call sites pass a lane', async () => {
   const calls = [];
   for (const f of ['runner.js', 'extension.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     for (const m of src.matchAll(/(?<!function )readPointer\(([^)]*)\)/g)) calls.push([f, m[1]]);
   }
-  assert.equal(calls.length, 5, `expected 5 call sites, found ${calls.length}: ${JSON.stringify(calls)}`);
+  assert.equal(calls.length, 6, `expected 6 call sites, found ${calls.length}: ${JSON.stringify(calls)}`);
   for (const [f, args] of calls) assert.ok(args.includes(','), `${f}: readPointer(${args}) passes no lane`);
 });
