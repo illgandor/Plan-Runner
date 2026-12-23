@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "plan-runner",
   "name": "Plan Runner",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Autonomously drives a master-plan project — one fresh Claude context window per step — on your Claude subscription.",
   "author": {
     "name": "Not a Cult LLC"

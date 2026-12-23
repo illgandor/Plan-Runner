@@ -27743,6 +27743,16 @@ Plan Runner: this session runs on model ${this._modelEffort().model} (engine ${e
           this._bgTimer = null;
           if (gen !== this._gen || this.paused) return;
           this._bgTasks.clear();
+          if (this._planSession) {
+            this._turnLive = false;
+            this.needsYou = true;
+            this._needsYouAt = this.now();
+            return this.emit("status", {
+              state: "needs-you",
+              step: stepId,
+              detail: `${stepId}: the close-out went quiet waiting on background work \u2014 answer in the panel, or Stop`
+            });
+          }
           this._onTurnEnd(stepId, gen, false);
         }, this.bgIdleMs);
       }
@@ -27779,6 +27789,9 @@ Plan Runner: this session runs on model ${this._modelEffort().model} (engine ${e
         clearTimeout(this._bgTimer);
         this._bgTimer = null;
         if (this._planSession) {
+          if (!isError && this._bgTasks.size && /^PLAN COMPLETE/i.test(readPointer(this.project.path, this.project.lane) || "")) {
+            return this._waitBackground(stepId, gen);
+          }
           this._planSession = false;
           this._provider.stop(this.id);
           if (isError) {
@@ -29692,7 +29705,7 @@ var require_package = __commonJS({
     module.exports = {
       name: "plan-runner",
       displayName: "Plan Runner",
-      version: "0.7.0",
+      version: "0.7.1",
       description: "An SDK chat panel that autonomously drives a master-plan project \u2014 one fresh Claude context window per step, right inside VS Code.",
       publisher: "notacult",
       license: "Apache-2.0",
@@ -30281,7 +30294,7 @@ var { createNotify } = import_notify.default;
 var { wireUpdater } = import_updater.default;
 var { usageFor } = import_usage.default;
 var USAGE_KEYS = ["pauseThresholdPct", "pauseWeekThresholdPct", "pauseFableThresholdPct", "usagePollSeconds"];
-var VERSION = "0.7.0";
+var VERSION = "0.7.1";
 var runtime = () => process.versions.bun ? "bun" : "node";
 var shell = null;
 function activate(orca) {
