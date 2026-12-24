@@ -17,7 +17,7 @@ const { readPointer, isLaned } = require('../src/progress');
 const exec = (_cmd, args) =>
   (args[0] === 'config' ? 'Tyler\n' : 'git@github.com:illgandor/Plan-Runner.git\n');
 const opts = (url, extra = {}) => ({
-  settings: { url, token: 'sekret', name: '' }, cwd: '.', exec, timeoutMs: 200, ...extra,
+  settings: { url, token: 'sekret', name: '' }, cwd: '.', exec, ...extra,
 });
 
 function serve(handler) {
@@ -121,10 +121,12 @@ test('a server that never replies trips the timeout instead of hanging', async (
   const sockets = [];
   const { server, url } = await serve(() => { /* deliberately no response, ever */ });
   server.on('connection', (s) => sockets.push(s));
+  // Only this test waits a timeout out; as the shared default, 200ms lost to a cold first fetch.
+  const short = opts(url, { timeoutMs: 200 });
   try {
     const t0 = Date.now();
-    assert.strictEqual(await heartbeat({ state: 'running', step: 'P10-S04' }, opts(url)), null);
-    assert.strictEqual(await peers(opts(url)), null);
+    assert.strictEqual(await heartbeat({ state: 'running', step: 'P10-S04' }, short), null);
+    assert.strictEqual(await peers(short), null);
     assert.ok(Date.now() - t0 < 10000, 'both timed out well under 10s');
   } finally { sockets.forEach((s) => s.destroy()); server.close(); }
 });
