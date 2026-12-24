@@ -172,8 +172,7 @@
     "vendor:skills": "node scripts/vendor-skills.js",
     "version": "node scripts/vendor-skills.js && git add resources",
     "test": "node --test \"test/**/*.test.js\"",
-    "build:orca": "node scripts/build-orca.js",
-    "build:spike": "esbuild orca/spike/worker/main.mjs --bundle --format=esm --platform=node --target=node20 --outfile=orca/spike/dist/main.mjs \"--banner:js=import { createRequire as __cr } from 'module'; import { fileURLToPath as __fu } from 'url'; import { dirname as __dn } from 'path'; const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);\""
+    "build:orca": "node scripts/build-orca.js"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.207"
