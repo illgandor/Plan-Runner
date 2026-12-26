@@ -182,10 +182,11 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       }
       if (!running(p)) rec.replay.reset(); // a new run starts a new transcript (research 24 §2)
       info(`Starting — NEXT: ${d.readPointer(p, '')}`);
+      projects.stopWaitWatch(p);
       projects.runnerFor(p)?.start();
     },
-    stop: (p) => runner(p)?.stop(),           // graceful (D-022)
-    abort: (p) => runner(p)?.abort(),         // hard, mid-step
+    stop: (p) => { projects.stopWaitWatch(p); runner(p)?.stop(); },   // graceful (D-022)
+    abort: (p) => { projects.stopWaitWatch(p); runner(p)?.abort(); }, // hard, mid-step
     pause: (p) => runner(p)?.pauseManual(),   // either engine (D-077)
     resume: (p) => runner(p)?.resumeManual(),
     retryUp: (p) => runner(p)?.retryUp(),     // needs-you Retry one tier up (P31-S04)

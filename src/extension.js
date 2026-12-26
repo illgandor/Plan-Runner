@@ -16,6 +16,7 @@ const updater = require('./updater');
 const { usageFor, stopUsage, resetText } = require('./usage');
 const { startPresence, runState, claimStep } = require('./presence');
 const { laneRefresher, planText, LANE_REFRESH_MS } = require('./lanes');
+const { startWaitWatch, waitOverText } = require('./wait-watch');
 const { answerAsk } = require('./agent-ask');
 const { logRejection } = require('./rejections');
 const { SETTING_SPEC, clampSetting } = require('./settings-spec'); // the ten ⚙ keys + their clamp
@@ -150,6 +151,19 @@ function syncPresence() {
     lane: p.lane || null, claim: claimStep(runner?._claim),
     // P28-S11 (§Lane count): the same combined text the status bar shows; absent when unknown.
     plan: laneCount && laneCount.path === p.path ? laneCount.text : null });
+}
+
+// §Wait over (P33-S05): one watch, for the wait the last run ended on. It only tells — Start stays the
+// owner's (D-171). A change of the workspace's first folder restarts the extension host, so deactivate covers it.
+let waitWatch = null;
+function stopWaitWatch() { waitWatch?.stop(); waitWatch = null; }
+function watchWait(step) {
+  const { path: cwd, lane } = runner.project;
+  waitWatch = startWaitWatch({ cwd, lane, step, onOver: () => {
+    const text = waitOverText(step, lane);
+    post({ kind: 'info', text });
+    notify('wait-over:' + step, 'info', `Plan Runner: ${text}`);
+  } });
 }
 
 // One OS notification per transition (needs-you/paused warn, done info). Dedupe on `key` so a
@@ -295,6 +309,7 @@ function setEnabled(v) {
   ctx.workspaceState.update('planRunner.enabled', v);
   updateStatusBar();
   post({ kind: 'enabled', value: v });
+  if (!v) stopWaitWatch();
   if (!v && runner) runner.abort(); // disabling the workspace tears down now, not gracefully
 }
 
@@ -347,6 +362,8 @@ function ensureRunner() {
     // signal. Read off the runner's own field on an event it already emits — never by a call into
     // the runner, which gains no presence reference (INV-4). syncPresence above created the loop.
     if (presence && runner._claim && runner._claim.verdict === 'held') presence.setRefused(runner._claim.step);
+    stopWaitWatch();
+    if (d.waitsOn) watchWait(d.waitsOn);
     postDigest(d.startedAtMs); // P09-S16: one "what did it do while I slept?" block at run end
     if (d.state === 'done') notify('done', 'info', `Plan Runner: ${d.detail || 'run complete'}`);
     else if (d.state === 'error') notify('error', 'warn', `Plan Runner: ${d.detail || 'run errored'}`);
@@ -404,13 +421,16 @@ async function onMessage(m) {
         setEnabled(true);
       }
       post({ kind: 'info', text: `Starting — NEXT: ${readPointer(p.path, p.lane)}` });
+      stopWaitWatch();
       ensureRunner()?.start();
       break;
     }
     case 'stop':   // graceful: finish the current step, then halt (D-022)
+      stopWaitWatch();
       runner?.stop();
       break;
     case 'abort':  // hard: tear the session down now, mid-step
+      stopWaitWatch();
       runner?.abort();
       break;
     case 'pause':  // owner hold the live turn — either engine since P16-S09 (D-077)
@@ -663,6 +683,7 @@ function activate(context) {
       if (e.affectsConfiguration('planRunner.stallNotifySeconds') && runner)
         runner.stallMs = vscode.workspace.getConfiguration('planRunner').get('stallNotifySeconds', 0) * 1000;
       if (e.affectsConfiguration('planRunner.autoSkipQuestionSeconds')) sendConfig(); // re-post so the webview picks up the new value
+      if (e.affectsConfiguration('planRunner.presenceName')) stopWaitWatch(); // another lane now
       // Presence settings are read once per loop — dispose it so the edit takes effect without a reload.
       if (['presenceUrl', 'presenceToken', 'presenceName'].some((k) => e.affectsConfiguration('planRunner.' + k))) {
         presence?.stop(); presence = null; syncPresence();
@@ -671,6 +692,6 @@ function activate(context) {
   );
 }
 
-function deactivate() { runner?.abort(); stopUsage(); presence?.stop(); } // shutdown = immediate teardown
+function deactivate() { stopWaitWatch(); runner?.abort(); stopUsage(); presence?.stop(); } // shutdown = immediate teardown
 
 module.exports = { activate, deactivate };

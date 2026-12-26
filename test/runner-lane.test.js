@@ -101,6 +101,7 @@ test('WAIT <step> → idles, naming the step and the lane', async (t) => {
   assert.equal(done && done.state, 'idle', 'a wait is a rest, not an error and not "done"');
   assert.match(done.detail, /P17-S01/, 'says WHAT it waits on');
   assert.match(done.detail, /lane tyler/, 'says WHICH lane is waiting');
+  assert.equal(done.waitsOn, 'P17-S01', 'the shells arm wait-watch.js on this (§Wait over)');
   assert.equal(calls.start, 0, 'started nothing — never runs the other lane\'s step');
 });
 
@@ -142,6 +143,7 @@ for (const [name, body, lane, state, detail] of [
     assert.match(done.detail, detail);
     assert.doesNotMatch(done.detail, /not a master-plan project/);
     assert.equal(calls.start, 0, 'no session started');
+    assert.ok(!('waitsOn' in done), 'no step named → nothing to watch (§Wait over)');
   });
 }
 

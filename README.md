@@ -53,6 +53,10 @@ Runner then executes those steps one fresh context window at a time until the pl
   (click to list them), and the plan's combined count — read from their pushed branch, so it is
   only as fresh as their last push. Read-only; it refreshes on panel open, after each step, and
   every 10 minutes while idle. Solo projects show nothing.
+- **Told when a wait is over.** A run that ends on `WAIT <step>` keeps looking: one quiet `git fetch`
+  every 5 minutes, and once that step is done on the default branch or on another lane's branch you
+  get one chat line and one notification. It never starts the run for you. It needs no presence
+  server; Start, Stop, turning Plan Runner off or closing the window ends it.
 - **Owner steps wait for you, not a session.** When `NEXT` is a step whose heading says
   `[owner-gate: yes]`, the run starts no session: it goes to **needs-you** with "<step> is yours".
   Do the step (see `OWNER_TODO.md`), then answer in the panel with what you saw — your answer

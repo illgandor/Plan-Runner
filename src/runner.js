@@ -22,7 +22,7 @@ const path = require('path');
 const claims = require('./claims');
 const { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT } = require('./constants');
 const { readPointer, isLaned, rosterDrivers, progressPath } = require('./progress');
-const { laneNames } = require('./lanes');
+const { laneNames, trunkRef } = require('./lanes');
 const session = require('./session');
 const engine = require('./engine');
 const adaptive = require('./adaptive');
@@ -38,15 +38,6 @@ const { logRejection } = require('./rejections');
 // has that HEAD lacks (0 when it is absent). Same one fetch; a solo call runs no extra git command.
 // Async (P30-S04): a 20 s fetch on a dead network stalls this project's loop, never the process.
 const execFileP = promisify(execFile);
-
-// The remote's default branch as `origin/<name>` (§Kept warning, D-172); `origin/main` when git has
-// no record of one. Local read, no network.
-async function trunkRef(cwd) {
-  try {
-    return (await execFileP('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
-      { cwd, encoding: 'utf8', windowsHide: true })).stdout.trim() || 'origin/main';
-  } catch { return 'origin/main'; }
-}
 
 async function gitState(cwd, { fetch = true, laned = false } = {}) {
   const git = async (args, opts) => (await execFileP('git', args,
@@ -418,7 +409,7 @@ class Runner extends EventEmitter {
     this._finish(state, detail);
   }
 
-  _finish(state, detail) {
+  _finish(state, detail, extra) {
     this._gen++; // invalidate any in-flight step callbacks
     clearTimeout(this._finalizeTimer);
     clearTimeout(this._retryTimer);
@@ -439,7 +430,7 @@ class Runner extends EventEmitter {
     this._adaptive = null;
     this._ownerHold = null;
     this.emit('status', { state, detail });
-    this.emit('done', { state, detail, startedAtMs: this._startedAtMs }); // sinceMs for the run digest (P09-S16)
+    this.emit('done', { state, detail, startedAtMs: this._startedAtMs, ...extra }); // sinceMs for the run digest (P09-S16)
   }
 
   // The usage gate now speaks for whichever engine the poller is reading (P16-S08): the gate used
@@ -597,13 +588,13 @@ class Runner extends EventEmitter {
     // Join wait / relay stop (research 06 §5.1–5.4): the wait is WRITTEN into the pointer, never
     // derived — the runner reads no plan file to find it (its only plan read is the step's heading
     // tags, below — D-106) and must not start. One branch covers both
-    // shapes. It ENDS the run (§5.2): nothing here polls, sleeps or parks — the lane's existing idle
-    // heartbeat, outside this file, is what notices the wait clearing.
+    // shapes. It ENDS the run (§5.2): nothing here polls, sleeps or parks. `waitsOn` on the done event
+    // names the step, and the shell's wait-watch.js tells the driver when it is done (§Wait over).
     const wait = /^WAIT(?:ING)?\b/i.test(next);
     const waitsOn = adaptive.leadingStepId((/^WAIT\s+(.*)/i.exec(next) || [])[1]);
     if (wait) return this._finish('idle', (waitsOn ? `Waiting on ${waitsOn}` : 'Waiting, no step named')
       + (this.project.lane ? ` (lane ${this.project.lane})` : '') + (waitsOn ? ' — no runnable step for this lane yet.'
-        : ` — the pointer reads "${next}"; write it as WAIT <step-id>.`));
+        : ` — the pointer reads "${next}"; write it as WAIT <step-id>.`), waitsOn && { waitsOn });
     // Plan boundary: run master-plan ONCE to close/advance the plan (P02-S08), then re-read the
     // pointer. If master-plan already ran and the pointer is still PLAN COMPLETE (unchanged),
     // finish rather than loop. A pointer that names a step resets the guard (see _runStep).

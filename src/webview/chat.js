@@ -778,6 +778,7 @@
     '- On a two-driver (laned) project, a branch with **no upstream** won\'t start — it names the fix, `git push -u origin <branch>`.',
     '- On a two-driver project, a branch **behind the trunk** (the remote\'s default branch) gets one warning per run in the chat (never a block) — pull the trunk if the plan or contracts changed.',
     "- On a two-driver project, a line per other lane under the status shows that lane's NEXT step, how many steps it has done that your board doesn't show (click to list them), and the plan's combined count — read from their pushed branch, so it is only as fresh as their last push. Read-only; solo projects show nothing.",
+    '- A run that ends on `WAIT <step>` keeps looking every 5 minutes and **tells you once** when that step is done. It never starts the run for you; Start, Stop or turning Plan Runner off ends the watch.',
     '- At a plan boundary, the close-out session first *audits* the finished plan — spot-checking each step against the repo and filing a gap step for anything marked done but unmet — before closing it.',
     '',
     '## Controls',

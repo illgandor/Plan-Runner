@@ -7,6 +7,7 @@ const path = require('path');
 const { guard } = require('./guard');
 const { createReplay } = require('./replay');
 const { runState, claimStep } = require('../../src/presence');
+const { waitOverText } = require('../../src/wait-watch');
 const { DEFAULTS } = require('./settings');
 
 // Runner events the panel renders, as VS Code's ensureRunner() posts them.
@@ -33,6 +34,7 @@ function createProjects({
   state = null,                                                // state.js (S15); null = memory only
   makePresence = (rec, onPeers, onHandoff) => require('../../src/presence').startPresence({ cwd: rec.path, onPeers, onHandoff,
     settings: { url: settings.get('presenceUrl'), token: settings.token(), name: settings.get('presenceName') } }),
+  startWaitWatch = require('../../src/wait-watch').startWaitWatch,
   notify = null,                  // notify.js (S17): every project's OS notifications
   onStatus = () => {},            // (focusedRecord|null, othersRunning) → status.js (S17)
   log = console.error,
@@ -48,7 +50,7 @@ function createProjects({
     let rec = records.get(p);
     if (!rec) {
       rec = {
-        path: p, name: path.basename(p), runner: null, presence: null, step: null, status: null,
+        path: p, name: path.basename(p), runner: null, presence: null, waitWatch: null, step: null, status: null,
         replay: createReplay({ seed: pendingFor(p) }),
         state: { enabled: false, engine: 'claude', model: '(default)', effort: '(default)', mode: 'auto' }, // hydrate() persists it
         workspaceIds: new Set([...workspaces].filter(([, wp]) => wp === p).map(([id]) => id)),
@@ -165,6 +167,21 @@ function createProjects({
     for (const rec of records.values()) syncPresence(rec);
   }
 
+  // §Wait over (P33-S05), one watch per project: like every notification here it outlives a focus
+  // change (A-P33-03). It only tells — Start stays the owner's (D-171).
+  function stopWaitWatch(p) {
+    const rec = records.get(p);
+    if (rec) { rec.waitWatch?.stop(); rec.waitWatch = null; }
+  }
+  function watchWait(rec, step) {
+    const { lane } = rec.runner.project;
+    rec.waitWatch = startWaitWatch({ cwd: rec.path, lane, step, onOver: guard(() => {
+      const text = waitOverText(step, lane);
+      postFor(rec.path, { kind: 'info', text });
+      notify?.say(rec, 'wait-over:' + step, `Plan Runner: ${text}`);
+    }, 'waitWatch.onOver', log) });
+  }
+
   // Lazy, one per path, never two — and never for a folder that is not a master-plan project.
   function runnerFor(p) {
     const rec = record(p);
@@ -185,6 +202,7 @@ function createProjects({
     on('status', (s) => { rec.status = s; changed(); });
     on('paused', (d) => { rec.status = { state: 'paused', step: rec.step, detail: d.reason }; changed(); });
     on('done', (d) => { rec.state.running = false; rec.status = { state: d.state, detail: d.detail }; changed(); });
+    on('done', (d) => { stopWaitWatch(p); if (d.waitsOn) watchWait(rec, d.waitsOn); });
     if (notify) notify.wire(rec, rec.runner, on);
     return rec.runner;
   }
@@ -200,6 +218,7 @@ function createProjects({
       syncPresence(rec);
     } else if (!v) {
       rec.presence?.stop(); rec.presence = null;
+      stopWaitWatch(p);
       rec.runner?.abort();
     }
     postFor(p, { kind: 'enabled', value: rec.state.enabled });
@@ -209,7 +228,7 @@ function createProjects({
   // deactivate (S17): the sessions are about to be killed. Silence every runner first, so their
   // dying turns neither clear a `running` marker (the next activate needs it) nor notify.
   function freeze() {
-    for (const rec of records.values()) rec.runner?.removeAllListeners();
+    for (const rec of records.values()) { stopWaitWatch(rec.path); rec.runner?.removeAllListeners(); }
   }
 
   // A setting changed (settings.js onChange) — what extension.js onDidChangeConfiguration re-applies
@@ -217,6 +236,7 @@ function createProjects({
   function applySetting(key) {
     if (key === 'finalizeQuietSeconds' || key === 'stallNotifySeconds')
       for (const rec of records.values()) if (rec.runner) timing(rec.runner);
+    if (key === 'presenceName') for (const p of records.keys()) stopWaitWatch(p); // another lane now
     // Presence settings are read once per loop — restart every enabled loop so the edit takes effect.
     if (['presenceUrl', 'presenceToken', 'presenceName'].includes(key))
       for (const rec of records.values()) {
@@ -245,7 +265,9 @@ function createProjects({
   function remove(id) {
     const p = workspaces.get(id);
     workspaces.delete(id);
-    records.get(p)?.workspaceIds.delete(id);
+    const rec = records.get(p);
+    rec?.workspaceIds.delete(id);
+    if (rec && !rec.workspaceIds.size) stopWaitWatch(p);
   }
   async function refresh() {
     const r = await orca.host.call('workspace.list', {});
@@ -278,7 +300,7 @@ function createProjects({
   }
 
   return {
-    attach, refresh, onChanged, sink, record, hydrate, runnerFor, setEnabled, setVisible, applySetting, opening,
+    attach, refresh, onChanged, sink, record, hydrate, runnerFor, stopWaitWatch, setEnabled, setVisible, applySetting, opening,
     postFor, replay, answered, changed, freeze,
     project, usage, records, workspaces, focused: () => focused, visible: () => visible,
   };

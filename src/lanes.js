@@ -1,7 +1,7 @@
 // P26-S05 (D-117): where the OTHER lanes stand, read from their pushed branches — CONTRACTS §Lane view.
 // Read only: never writes a file, never checks out a ref, never fetches. It reads what the runner's
-// own fetch already left in origin/*. Every git failure becomes that lane's quiet 'unreadable'
-// state; nothing here throws into the runner or the panel.
+// (or wait-watch.js's) own fetch already left in origin/*. Every git failure becomes that lane's quiet
+// 'unreadable' state; nothing here throws into the runner or the panel.
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
@@ -30,6 +30,34 @@ function doneSteps(text, nn) {
   return out;
 }
 
+// → git(args): resolves to stdout or throws, `skip` telling a clean "no such path/ref" from a real failure.
+function gitIn(dir, { bin = 'git', exec = promisify(execFile), timeout = GIT_TIMEOUT_MS } = {}) {
+  return async (args) => {
+    try {
+      return (await exec(bin, args, { cwd: dir, timeout, windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout;
+    } catch (e) {
+      // A plain non-zero exit (missing path / ref) is skippable; no binary or a timeout is not.
+      throw Object.assign(new Error('git failed'), { skip: typeof (e && e.code) === 'number' && !e.killed });
+    }
+  };
+}
+
+// The remote's default branch as `origin/<name>` (§Kept warning, D-172); `origin/main` when git has
+// no record of one. Local read, no network.
+async function trunkRef(dir) {
+  try {
+    return (await gitIn(dir)(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim() || 'origin/main';
+  } catch { return 'origin/main'; }
+}
+
+// PROGRESS.md as it stands on a ref, or null when the ref or the file is not there.
+async function showProgress(git, ref) {
+  try { return await git(['show', `${ref}:PROGRESS.md`]); } catch (e) {
+    if (e && e.skip) return null; throw e;
+  }
+}
+
 // One lane's record. `git` resolves to stdout or throws; `{ skip: true }` on the error means a
 // clean "no such path/ref" (exit code), anything else (no binary, timeout) is unreadable.
 async function readLane(git, lane, nn, hereDone) {
@@ -42,15 +70,10 @@ async function readLane(git, lane, nn, hereDone) {
         const [ref, t] = row.split('\t');
         return { ref, updatedAt: +t * 1000 };
       });
-    const show = async (ref) => {
-      try { return await git(['show', `${ref}:PROGRESS.md`]); } catch (e) {
-        if (e && e.skip) return null; throw e;
-      }
-    };
     const exact = listed.find((r) => r.ref === `origin/${l}/PLAN-${nn}`);
     const candidates = exact ? [exact] : listed;
     for (const c of candidates) {
-      const text = await show(c.ref);
+      const text = await showProgress(git, c.ref);
       if (text == null) continue;
       const pointer = text.match(lanePointerRe(lane));
       const plan = activePlan(text);
@@ -67,30 +90,40 @@ async function readLane(git, lane, nn, hereDone) {
   }
 }
 
+function otherLanes(text, ownLane) {
+  const mine = String(ownLane || '').trim().toLowerCase();
+  return laneNames(text).filter((n) => n.toLowerCase() !== mine);
+}
+
 // → { lanes: [record…], combined: { plan, done, total } | null }. Unlaned → empty, zero git calls.
-async function readLanes(dir, ownLane, { bin = 'git', exec = promisify(execFile) } = {}) {
+async function readLanes(dir, ownLane, opts) {
   let text;
   try { text = fs.readFileSync(progressPath(dir), 'utf8'); } catch { return { lanes: [], combined: null }; }
-  const mine = String(ownLane || '').trim().toLowerCase();
-  const others = laneNames(text).filter((n) => n.toLowerCase() !== mine);
+  const others = otherLanes(text, ownLane);
   if (!others.length) return { lanes: [], combined: null };
   const plan = activePlan(text);
   if (!plan) return { lanes: others.map((lane) => ({ lane, state: 'no-branch', ref: null, updatedAt: null,
     next: null, doneThere: [] })), combined: null };
-  const git = async (args) => {
-    try {
-      return (await exec(bin, args, { cwd: dir, timeout: GIT_TIMEOUT_MS, windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout;
-    } catch (e) {
-      // A plain non-zero exit (missing path / ref) is skippable; no binary or a timeout is not.
-      throw Object.assign(new Error('git failed'), { skip: typeof (e && e.code) === 'number' && !e.killed });
-    }
-  };
+  const git = gitIn(dir, opts);
   const hereDone = doneSteps(text, plan.nn);
   const lanes = await Promise.all(others.map((lane) => readLane(git, lane, plan.nn, hereDone)));
   const all = new Set(hereDone);
   for (const r of lanes) { for (const id of r._done || []) all.add(id); delete r._done; }
   return { lanes, combined: { plan: `PLAN-${plan.nn}`, done: all.size, total: plan.total } };
+}
+
+// §Wait over (P33-S05): is `step`'s board row ✅ on the trunk, or on any other lane's branch? The
+// plan is the step's own, which need not be this checkout's active one. An unreadable ref reads as "no".
+async function stepDoneElsewhere(dir, ownLane, step) {
+  const nn = (/^P(\d+)-S/.exec(step) || [])[1];
+  if (!nn) return false;
+  const git = gitIn(dir);
+  const trunk = await showProgress(git, await trunkRef(dir)).catch(() => null);
+  if (trunk && doneSteps(trunk, nn).has(step)) return true;
+  let text;
+  try { text = fs.readFileSync(progressPath(dir), 'utf8'); } catch { return false; }
+  const lanes = await Promise.all(otherLanes(text, ownLane).map((l) => readLane(git, l, nn, new Set())));
+  return lanes.some((r) => r.doneThere.includes(step));
 }
 
 // P26-S06: the panel side. Refresh cadence while the panel is visible and no run is going.
@@ -151,5 +184,5 @@ function planText(frac, combined) {
   return frac ? ` · ${frac.done}/${frac.total}` : '';
 }
 
-module.exports = { readLanes, laneNames, activePlan, doneSteps, laneView, laneRefresher, planText, GIT_TIMEOUT_MS,
-  LANE_REFRESH_MS };
+module.exports = { readLanes, stepDoneElsewhere, trunkRef, gitIn, laneNames, activePlan, doneSteps, laneView,
+  laneRefresher, planText, GIT_TIMEOUT_MS, LANE_REFRESH_MS };
