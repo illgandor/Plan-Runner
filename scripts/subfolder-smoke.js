@@ -4,8 +4,7 @@
 // small master-plan projects, `api` and `web app` (a space in its name), with the same step ids and the same
 // two drivers. The REAL src/ modules run on them; a stub stands in for the agent session, so nothing here
 // starts Claude or Codex, touches a network or spends usage.
-// Each row prints `ok` or `BREAKS`; any BREAKS is exit 1. A row marked `open` is not about src/: it names who
-// settles it, prints OPEN while it breaks, and does not fail the run. test/subfolder-e2e.test.js runs the rest.
+// Each row prints `ok` or `BREAKS`; any BREAKS is exit 1. test/subfolder-e2e.test.js runs the same rows.
 'use strict';
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -225,14 +224,17 @@ const ROWS = [
     const l = await laneOf(s, WEB.toUpperCase());
     return { ok: l.next === S2, saw: `bo: ${l.state}, next ${l.next}` };
   } },
-  { n: '6', open: 'a rule for branch names, P33-S15', name: 'One lane, PLAN-01 in both projects: the branch name', async run(s) {
+  { n: '6', name: "One lane, PLAN-01 in both projects: the README's branch name", async run(s) {
+    const text = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+    const rule = (/name the branch `([^`]+)`/.exec(text) || ['', 'bo/PLAN-01'])[1];
+    const branch = (project) => rule.replace('<lane>', 'bo').replace('<project>', project.replace(' ', '-')).replace('NN', '01');
     for (const [clone, project] of [['a', API], ['b', WEB]]) {
-      sh(s[clone], 'checkout', '-q', '-b', 'bo/PLAN-01');
+      sh(s[clone], 'checkout', '-q', '-b', branch(project));
       scratch(s.dir(clone, project)); commit(s.dir(clone, project), `bo on ${project}`);
     }
-    sh(s.a, 'push', '-q', '-u', 'origin', 'bo/PLAN-01');
-    const p = trySh(s.b, 'push', '-u', 'origin', 'bo/PLAN-01');
-    return { ok: p.code === 0, saw: p.code ? `the second push: ${(/! \[rejected\].*/.exec(p.out) || [p.out])[0].replace(/\s+/g, ' ')}` : 'both push' };
+    sh(s.a, 'push', '-q', '-u', 'origin', branch(API));
+    const p = trySh(s.b, 'push', '-u', 'origin', branch(WEB));
+    return { ok: p.code === 0, saw: p.code ? `the second push: ${(/! \[rejected\].*/.exec(p.out) || [p.out])[0].replace(/\s+/g, ' ')}` : `both push: ${branch(API)}, ${branch(WEB)}` };
   } },
   { n: '7a', name: 'plan_check.py, run from the project folder', async run(s) {
     const r = check(s.dir('a', WEB));
@@ -281,12 +283,12 @@ function check(cwd) {
   return { code: r.status, out: r.stdout, last: r.stdout.trim().split(/\r?\n/).pop() };
 }
 
-// Every row on its own fresh repo. → [{ n, name, open, ok, saw }]; a row that throws carries `error` instead.
+// Every row on its own fresh repo. → [{ n, name, ok, saw }]; a row that throws carries `error` instead.
 async function measure(rows = ROWS) {
   const out = [];
-  for (const { n, name, open, run } of rows) {
+  for (const { n, name, run } of rows) {
     const s = build();
-    try { out.push({ n, name, open, ...await run(s) }); } catch (e) { out.push({ n, name, open, error: String((e && e.stderr) || (e && e.stack) || e).trim() }); }
+    try { out.push({ n, name, ...await run(s) }); } catch (e) { out.push({ n, name, error: String((e && e.stderr) || (e && e.stack) || e).trim() }); }
     finally { s.clean(); }
   }
   return out;
@@ -295,9 +297,9 @@ async function measure(rows = ROWS) {
 async function main() {
   let bad = 0;
   for (const r of await measure()) {
-    const word = r.error ? 'ERROR' : r.ok ? 'ok' : r.open ? 'OPEN' : 'BREAKS';
+    const word = r.error ? 'ERROR' : r.ok ? 'ok' : 'BREAKS';
     if (word === 'ERROR' || word === 'BREAKS') bad++;
-    console.log(`${r.n.padEnd(3)} ${word.padEnd(6)} ${r.name}${word === 'OPEN' ? ` — ${r.open}` : ''}\n           ${r.error || r.saw}`);
+    console.log(`${r.n.padEnd(3)} ${word.padEnd(6)} ${r.name}\n           ${r.error || r.saw}`);
   }
   return bad ? 1 : 0;
 }

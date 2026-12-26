@@ -71,6 +71,28 @@ Runner then executes those steps one fresh context window at a time until the pl
   refreshed once per version. An existing copy is backed up, never clobbered silently; the
   command `Plan Runner: Reinstall master-plan + next-step Skills` forces a refresh.
 
+## A project in a subfolder
+
+One repo can hold several master-plan projects, each in its own folder. The **project folder** is
+the one that holds `PROGRESS.md`; the repo's top may be above it. A project at its repo's top works
+as it always did.
+
+- **Open Plan Runner on the project folder**, not on the repo's top. In VS Code: *Open Folder*. In
+  Orca, add it as a folder, because a plain add takes the repo's top instead:
+  `orca repo add --path "C:\path\to\repo\my-project" --kind folder`.
+- **One clone or worktree for each running plan.** Two runs in one checkout share a branch and a git
+  index. In separate checkouts the projects stay out of each other's way: each has its own step claims
+  and its own presence row, and a neighbour's unsaved files or unpushed commits don't hold up your step.
+- **The pull is for the whole repo.** Before a step starts, a clean checkout that is only behind is
+  pulled, even when the new commits are a neighbour's.
+- **The other lanes, and "your wait is over", are read from the default branch**, from this project's
+  own `PROGRESS.md`. Work that is only on a lane's branch shows once it lands there.
+- **Put the project in the branch name.** Plan numbers repeat between projects, so if you work on
+  branches, name the branch `<lane>/<project>/PLAN-NN`. With `<lane>/PLAN-NN`, the second project's push
+  is rejected.
+- **Both drivers need 0.8.0 or newer.** An older Plan Runner can't see a subfolder project's claims,
+  so it could start a step the other driver is on.
+
 ## Two engines
 
 Pick the engine in the panel; the rest of the UI stays the same.
