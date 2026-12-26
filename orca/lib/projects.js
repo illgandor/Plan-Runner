@@ -254,7 +254,7 @@ function createProjects({
     if (!isMasterPlan(focused))
       return [{ kind: 'splash', text: `No PROGRESS.md in ${rec.name} — not a master-plan project. Run the master-plan skill here first.` }];
     return [{ kind: 'enabled', value: rec.state.enabled },
-      { kind: 'splash', text: `Workspace: ${rec.name} — NEXT: ${readPointer(focused, '') || '(none)'}` }];
+      { kind: 'splash', text: `Workspace: ${rec.name} — NEXT: ${readPointer(focused, project(rec).lane) || '(none)'}` }];
   }
 
   function add(id, p) {

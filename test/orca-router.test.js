@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createProjects } = require('../orca/lib/projects.js');
@@ -220,4 +221,33 @@ test('every case and command survives having no focused project', async () => {
   const breakClaim = r.registered['planRunner.breakClaim'];
   await breakClaim();
   assert.ok(r.posts.some((x) => x.kind === 'form' && x.form === 'breakClaim'));
+});
+
+// P33-S06 (research 29 §6, N2 + N3): the Starting line and the other-lanes view know whose panel
+// this is. Real readers on a real PROGRESS.md; with no active plan the lane read needs no git.
+test("a laned project: Starting shows its own lane's NEXT, and the other lanes leave it out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-lane-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'PROGRESS.md'), 'NEXT[Tyler]: P06-S24 — mine\nNEXT[Reno]: P06-S30 — his\n');
+    const posts = [], handlers = {};
+    const settings = { get: (k) => (k === 'presenceName' ? 'Reno' : 0), token: () => '' };
+    const orca = { host: { call: async () => ({ workspaces: [{ id: 'w', path: dir }] }) },
+      events: { on: (ev, fn) => { handlers[ev] = fn; } } };
+    const post = (x) => posts.push(x);
+    const projects = createProjects({ orca, post, settings, log() {},
+      usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({}) }),
+      makeRunner: () => Object.assign(new EventEmitter(), { start() {} }),
+      makePresence: () => ({ setUsage() {}, update() {}, stop() {} }) });
+    const router = createRouter({ orca, projects, post, settings, log() {}, findCodex: () => null });
+    await projects.attach();
+    await handlers['workspace.changed']({ context: { workspaceId: 'w' } });
+    projects.setEnabled(dir, true);
+    await router.route(dir, { type: 'start' });
+    assert.deepStrictEqual(posts.filter((x) => x.kind === 'info').map((x) => x.text), ['Starting — NEXT: P06-S30 — his']);
+    await router.route(dir, { type: 'ready' });
+    await new Promise((res) => setImmediate(res));
+    const view = posts.filter((x) => x.kind === 'lanes');
+    assert.strictEqual(view.length, 1);
+    assert.deepStrictEqual(view[0].lines.map((l) => l.text), ['Tyler · no branch found']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

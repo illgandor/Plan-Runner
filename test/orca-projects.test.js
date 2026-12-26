@@ -1,6 +1,9 @@
 // P30-S09: orca/lib/projects.js — the project map and sink routing, against a fake `orca`.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createProjects } = require('../orca/lib/projects.js');
 
@@ -152,4 +155,21 @@ test('one presence loop per enabled path, fed by its engine meter', async () => 
   assert.ok(r.presences[0].stopped && ra.aborted);
   assert.strictEqual(r.projects.record(A).presence, null);
   assert.ok(!r.presences[1].stopped);
+});
+
+// P33-S06 (research 29 §6, N2): the splash reads the pointer the run itself uses — this lane's.
+test("a laned project's splash shows its own lane's NEXT", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-lane-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'PROGRESS.md'), 'NEXT[Tyler]: P06-S24 — mine\nNEXT[Reno]: P06-S30 — his\n');
+    const handlers = {};
+    const projects = createProjects({
+      orca: { host: { call: async () => ({ workspaces: [{ id: 'w', path: dir }] }) },
+        events: { on: (ev, fn) => { handlers[ev] = fn; } } },
+      post() {}, log() {}, settings: { get: (k) => (k === 'presenceName' ? 'Reno' : 0), token: () => '' },
+    });
+    await projects.attach();
+    await handlers['workspace.changed']({ context: { workspaceId: 'w' } });
+    assert.strictEqual(projects.opening()[1].text, `Workspace: ${path.basename(dir)} — NEXT: P06-S30 — his`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

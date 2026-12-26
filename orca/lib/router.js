@@ -163,7 +163,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
       const rec = projects.record(p);
       projects.replay(p, [await configItem(rec), usageItem(rec), ...projects.opening()]);
       notifyIfAutoReviewGated(rec, send);
-      if (d.isMasterPlan(p)) refreshLanes(p, '');
+      if (d.isMasterPlan(p)) refreshLanes(p, projects.project(rec).lane);
     },
     async start(p) {
       if (!p) { const msg = 'Open a project folder first.'; info(msg); notify(msg); return; }
@@ -181,7 +181,7 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
           + `pointers) — name your lane before starting.${lanes.length ? ` Lanes: ${lanes.join(', ')}.` : ''}` });
       }
       if (!running(p)) rec.replay.reset(); // a new run starts a new transcript (research 24 §2)
-      info(`Starting — NEXT: ${d.readPointer(p, '')}`);
+      info(`Starting — NEXT: ${d.readPointer(p, projects.project(rec).lane)}`);
       projects.stopWaitWatch(p);
       projects.runnerFor(p)?.start();
     },
