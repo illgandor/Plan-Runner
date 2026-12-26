@@ -38,7 +38,11 @@ Runner then executes those steps one fresh context window at a time until the pl
   on in another. Off means the loop can't start — no surprise autonomous runs.
 - **Never advances past stranded work**: a step closes only when its work is committed (and
   pushed, when there's an upstream), and a step won't *start* on a checkout that is **behind
-  its remote** — so it can't build on top of someone else's unpulled commits.
+  its remote**, so it can't build on top of someone else's unpulled commits. A clean checkout that
+  is only behind is pulled for you (`git pull --ff-only`, with a line in the chat) and the run goes
+  on. If the run stops with "Behind the remote", the pull was not safe or did not work, and the
+  message says which: commit or discard your changes, rebase or merge a branch that has diverged,
+  or fix what git reports. Then Start again.
 - **Two-driver (laned) projects** get two more run-start checks: a branch with **no upstream**
   refuses to start and names the fix (`git push -u origin <branch>`), so your work can't strand
   where the other driver can't see it; a branch **behind the trunk** (the remote's default branch)

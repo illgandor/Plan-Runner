@@ -29,19 +29,20 @@ function fakeSession() {
   return { calls, restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
-test('behind the remote: refuses to start, names the fix, runs no step', async () => {
+test('behind the remote, the pull fails: refuses to start, names the fix and git\'s reason, runs no step', async () => {
   const project = tempProject('P01-S01');
   const f = fakeSession();
   try {
     const r = new Runner(project);
     r.gitCheck = () => ({ clean: true, pushed: true, behind: true });
+    r.gitPull = () => ({ error: 'fatal: no' });
     const seen = [];
     r.on('status', (d) => seen.push(d));
     r.start(); await flush();
     assert.strictEqual(f.calls.start, 0, 'no step may start on a stale checkout');
     const idle = seen.find((d) => d.state === 'idle');
     assert.ok(idle, `expected an idle finish, got ${JSON.stringify(seen)}`);
-    assert.match(idle.detail, /pull --ff-only/, 'must tell the owner how to fix it');
+    assert.match(idle.detail, /Run `git pull --ff-only`, then Start again\. \(git: fatal: no\)$/, 'must tell the owner how to fix it');
   } finally { f.restore(); }
 });
 
@@ -85,6 +86,7 @@ test('the guard is checked BEFORE the pointer is read (a stale clone has a stale
   try {
     const r = new Runner(project);
     r.gitCheck = () => ({ clean: true, pushed: true, behind: true });
+    r.gitPull = () => ({ error: 'fatal: no' });
     const seen = [];
     r.on('status', (d) => seen.push(d));
     r.start(); await flush();
@@ -208,4 +210,127 @@ for (const trunk of ['main', 'trunk']) test(`gitState laned on real repos, trunk
 test('trunkRef falls back to origin/main when git records no default branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-notrunk-'));
   assert.strictEqual(await trunkRef(dir), 'origin/main');
+});
+
+// P33-S04 (§Auto-pull, D-170): real git against a local bare remote. `mine` runs; `theirs` is the
+// other driver, who lands two commits, the second one moving NEXT to P01-S02.
+function twoClones() {
+  const { execFileSync } = require('child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-pull-'));
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString().trim();
+  const mine = path.join(root, 'mine'), theirs = path.join(root, 'theirs');
+  const commit = (cwd, name, text) => {
+    fs.writeFileSync(path.join(cwd, name), text);
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', name);
+  };
+  git(root, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+  git(root, 'clone', '-q', 'origin.git', 'theirs');
+  git(theirs, 'checkout', '-qB', 'main');
+  commit(theirs, 'PROGRESS.md', '## ▶ NEXT STEP\nNEXT: P01-S01\n');
+  git(theirs, 'push', '-qu', 'origin', 'main');
+  git(root, 'clone', '-q', 'origin.git', 'mine');
+  const land = () => {
+    commit(theirs, 'a.txt', 'theirs');
+    commit(theirs, 'PROGRESS.md', '## ▶ NEXT STEP\nNEXT: P01-S02\n');
+    git(theirs, 'push', '-q');
+  };
+  return { root, mine, theirs, git, commit, land };
+}
+
+// Start a run on `cwd` with the real gitState and pull; settle when a step starts or the run ends.
+async function startReal(cwd, tweak = () => {}) {
+  const f = fakeSession();
+  const out = { pulls: 0, notices: [], ends: [], started: null };
+  try {
+    const r = new Runner({ id: cwd, path: cwd, name: 'tmp', model: '(default)', effort: '(default)', mode: 'auto' });
+    const pull = r.gitPull;
+    r.gitPull = (...a) => { out.pulls++; return pull(...a); };
+    tweak(r);
+    r.on('notice', (n) => out.notices.push(n.text));
+    await new Promise((resolve) => {
+      r._runStep = (step) => { out.started = step; resolve(); };
+      r.on('status', (d) => { if (d.state === 'idle' || d.state === 'error') { out.ends.push(d.detail); resolve(); } });
+      r.start();
+    });
+    r.stop();
+    return out;
+  } finally { f.restore(); }
+}
+
+test('auto-pull: only behind → pulled, one notice with the count, and the PULLED pointer runs', async () => {
+  const c = twoClones();
+  c.land();
+  const out = await startReal(c.mine);
+  assert.strictEqual(out.started, 'P01-S02', `the pointer is read after the pull: ${JSON.stringify(out)}`);
+  assert.deepStrictEqual(out.notices, ['Pulled 2 commits']);
+  assert.strictEqual(out.pulls, 1);
+  assert.strictEqual(c.git(c.mine, 'rev-parse', 'HEAD'), c.git(c.theirs, 'rev-parse', 'HEAD'));
+});
+
+test('auto-pull: a clone that is not behind makes no pull call', async () => {
+  const out = await startReal(twoClones().mine);
+  assert.strictEqual(out.started, 'P01-S01');
+  assert.strictEqual(out.pulls, 0);
+  assert.deepStrictEqual(out.notices, []);
+});
+
+test('auto-pull: behind and dirty → no pull, says commit or discard, the change is untouched', async () => {
+  const c = twoClones();
+  c.land();
+  fs.writeFileSync(path.join(c.mine, 'wip.txt'), 'wip');
+  const head = c.git(c.mine, 'rev-parse', 'HEAD');
+  const out = await startReal(c.mine);
+  assert.strictEqual(out.started, null);
+  assert.strictEqual(out.pulls, 0);
+  assert.match(out.ends[0], /^Behind the remote .*commit or discard your changes, then Start again\.$/);
+  assert.strictEqual(c.git(c.mine, 'rev-parse', 'HEAD'), head);
+  assert.strictEqual(fs.readFileSync(path.join(c.mine, 'wip.txt'), 'utf8'), 'wip');
+});
+
+test('auto-pull: diverged → no pull, today\'s text', async () => {
+  const c = twoClones();
+  c.land();
+  c.commit(c.mine, 'b.txt', 'mine');
+  const out = await startReal(c.mine);
+  assert.strictEqual(out.started, null);
+  assert.strictEqual(out.pulls, 0);
+  assert.strictEqual(out.ends[0], 'Behind the remote — someone else pushed work this clone does not have. '
+    + 'This branch has also diverged (it has local commits that are not pushed), so '
+    + '`git pull --ff-only` cannot succeed — rebase or merge them yourself, then Start again.');
+});
+
+test('auto-pull: the pull fails → today\'s refusal plus git\'s last line, no notice', async () => {
+  const c = twoClones();
+  c.land();
+  // The remote goes away between the freshness fetch and the pull.
+  const out = await startReal(c.mine, (r) => {
+    const check = r.gitCheck;
+    r.gitCheck = async (...a) => {
+      const s = await check(...a);
+      fs.renameSync(path.join(c.root, 'origin.git'), path.join(c.root, 'gone.git'));
+      return s;
+    };
+  });
+  assert.strictEqual(out.started, null);
+  assert.strictEqual(out.pulls, 1);
+  assert.deepStrictEqual(out.notices, []);
+  assert.match(out.ends[0], /^Behind the remote .*Run `git pull --ff-only`, then Start again\. \(git: fatal: .+\)$/);
+});
+
+test('auto-pull: a Stop during the pull starts nothing', async () => {
+  const f = fakeSession();
+  try {
+    const r = new Runner(tempProject('P01-S01'));
+    r.gitCheck = (_cwd, { fetch = true } = {}) => ({ clean: true, pushed: true, behind: fetch });
+    let done;
+    r.gitPull = () => new Promise((resolve) => { done = resolve; });
+    const notices = [];
+    r.on('notice', (n) => notices.push(n.text));
+    r.start(); await flush();
+    r.stop(); r.stop(); await flush(); // the second Stop is the hard halt (D-057)
+    done({ pulled: 1 }); await flush();
+    assert.strictEqual(f.calls.start, 0);
+    assert.deepStrictEqual(notices, []);
+  } finally { f.restore(); }
 });

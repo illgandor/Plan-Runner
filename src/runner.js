@@ -81,6 +81,23 @@ async function gitState(cwd, { fetch = true, laned = false } = {}) {
 
 const FETCH_TIMEOUT_MS = 20000; // a freshness fetch may not stall the loop on a bad network
 
+// §Auto-pull (P33-S04, D-170): one fast-forward pull, never a merge, a rebase or a force. The caller
+// has checked behind && pushed && clean. → { pulled: <commits> } or { error: <git's reason, one line> }.
+async function pullFfOnly(cwd) {
+  const git = async (...args) => (await execFileP('git', args, { cwd, encoding: 'utf8', windowsHide: true,
+    timeout: FETCH_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
+  try {
+    const before = await git('rev-parse', 'HEAD');
+    await git('pull', '--ff-only');
+    return { pulled: Number(await git('rev-list', '--count', `${before}..HEAD`)) };
+  } catch (e) {
+    if (e.killed) return { error: `git took longer than ${FETCH_TIMEOUT_MS / 1000} s` };
+    // The last line that carries the reason: git often ends on "Aborting" or "and the repository exists."
+    const lines = String(e.stderr || e.message).trim().split(/\r?\n/);
+    return { error: lines.filter((l) => /^(fatal|error):/.test(l)).pop() || lines.pop() };
+  }
+}
+
 // Per-step run ledger (P05-S07, D-017): append one JSON line per completed step to
 // <cwd>/.plan-runner/runs.jsonl so "what did it do while I slept?" survives session teardown.
 // Best-effort — a write failure is swallowed and never blocks or delays the loop. Exported
@@ -318,6 +335,7 @@ class Runner extends EventEmitter {
     this._planSession = false; // true while the master-plan (PLAN COMPLETE) session is live (P02-S08)
     this._advancedPlan = false; // guards master-plan to once per PLAN COMPLETE (a 2nd unchanged → finish)
     this.gitCheck = gitState;  // handoff guard; overridable in tests
+    this.gitPull = pullFfOnly; // §Auto-pull; overridable in tests
     this.claims = claims;      // step claims over git refs (§Claims); overridable in tests
     this._claim = null;        // the claim THIS run took for the current step, or null
     this.now = () => Date.now(); // wall clock for the stop-at-time ceiling; overridable in tests
@@ -518,16 +536,31 @@ class Runner extends EventEmitter {
     // so the NEXT pointer below would be stale too — you'd redo a finished step or collide with it.
     // Checked BEFORE readPointer for exactly that reason. No upstream / no remote / offline never
     // blocks (gitState reports behind:false), so solo projects pay nothing.
+    // Only behind (nothing unpushed, tree clean) → pull it ourselves and go on (§Auto-pull, D-170).
     // Behind AND unpushed = diverged: `--ff-only` REFUSES on a diverged branch, so advising it sends
-    // the owner to a command that cannot work. What blocks is unchanged (P14-S05) — only the advice.
+    // the owner to a command that cannot work (P14-S05).
     // Laned only (P26-S02, D-118) — a solo project makes exactly today's call and nothing more.
-    const laned = isLaned(this.project.path);
-    const fresh = await (laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path));
+    let laned = isLaned(this.project.path);
+    let fresh = await (laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path));
     if (gen !== this._gen) return; // stopped while the fetch ran
+    let pullError = '';
+    if (fresh.behind && fresh.pushed && fresh.clean) {
+      const pull = await this.gitPull(this.project.path);
+      if (gen !== this._gen) return; // stopped while the pull ran
+      if (pull.error) pullError = ` (git: ${pull.error})`;
+      else {
+        this.emit('notice', { text: `Pulled ${pull.pulled} commit${pull.pulled === 1 ? '' : 's'}` });
+        laned = isLaned(this.project.path); // the pull may have brought the lanes in
+        fresh = await this.gitCheck(this.project.path, laned ? { laned: true, fetch: false } : { fetch: false });
+        if (gen !== this._gen) return;
+      }
+    }
     if (fresh.behind) {
       return this._finish('idle', 'Behind the remote — someone else pushed work this clone does not have. '
         + (fresh.pushed
-          ? 'Run `git pull --ff-only`, then Start again.'
+          ? (fresh.clean ? `Run \`git pull --ff-only\`, then Start again.${pullError}`
+            : 'This clone also has uncommitted changes, so it was not pulled — '
+              + 'commit or discard your changes, then Start again.')
           : 'This branch has also diverged (it has local commits that are not pushed), so '
             + '`git pull --ff-only` cannot succeed — rebase or merge them yourself, then Start again.'));
     }
@@ -1214,6 +1247,6 @@ ${this._lastText}`);
   }
 }
 
-module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, trunkRef, stopTimeReached, splitNotBefore,
+module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, trunkRef, pullFfOnly, stopTimeReached, splitNotBefore,
   appendLedger, readLedger, buildDigest, stuckSignal, STUCK_REPEATS, openDiagnostic,
   DIAGNOSIS_SECTIONS };
