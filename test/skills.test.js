@@ -105,6 +105,21 @@ test('a second forced install leaves an identical copy, and the backup, alone', 
   });
 });
 
+// P33-S14: a project may sit in a subfolder of its repo, so no skill text may send a session to the repo's top.
+test('both next-step twins work in the project folder and never stage the whole repo', () => {
+  for (const dir of ['skills', 'skills-codex']) {
+    const root = path.join(__dirname, '..', 'resources', dir);
+    const next = fs.readFileSync(path.join(root, 'next-step', 'SKILL.md'), 'utf8');
+    assert.ok(next.match(/project folder/g).length >= 3, dir);
+    assert.deepStrictEqual([...new Set(next.match(/git (add|status)[^`]*/g))].sort(), ['git add -- .', 'git status -- .'], dir);
+    assert.doesNotMatch(next, /git commit -\w*a/, dir);
+    for (const f of ['next-step/SKILL.md', 'master-plan/SKILL.md', 'master-plan/references/templates.md',
+      'master-plan/references/conversion-rules.md']) {
+      assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /(repo|project)[ -]root/i, `${dir}/${f}`);
+    }
+  }
+});
+
 // P33-S07: the Orca build bundles skills.js into the plugin root, BESIDE resources/ (not in a src/).
 // It used to look one folder up, find nothing, and answer "already up to date".
 test('in the Orca plugin layout the bundled skills are found', () => {

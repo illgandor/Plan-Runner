@@ -1,4 +1,4 @@
-// The proof that a project works in a SUBFOLDER of its repo, on a throwaway repo (measured by P33-S10, fixed by S11 to S13).
+// The proof that a project works in a SUBFOLDER of its repo, on a throwaway repo (measured by P33-S10, fixed by S11 to S14).
 //   node scripts/subfolder-smoke.js
 // Builds, under the system temp folder, a bare repo as the remote and two clones of it. The repo holds two
 // small master-plan projects, `api` and `web app` (a space in its name), with the same step ids and the same
@@ -238,21 +238,25 @@ const ROWS = [
     const r = check(s.dir('a', WEB));
     return { ok: r.code === 0, saw: r.last };
   } },
-  { n: '7b', open: 'the checker, P33-S14', name: "plan_check.py after a neighbour's three commits", async run(s) {
+  { n: '7b', name: "plan_check.py: a neighbour's three commits are not this project's, its own three are", async run(s) {
     edit(s.dir('a', API), (t) => t.replace(/^Updated:.*$/m, `$& · HEAD: ${sh(s.a, 'rev-parse', '--short', 'HEAD')}`));
     commit(s.dir('a', API), 'api closes out');
-    for (const i of [1, 2, 3]) { scratch(s.dir('a', WEB), `${i}\n`); commit(s.dir('a', WEB), `web app ${i}`); }
-    const r = check(s.dir('a', API));
-    const warn = r.out.split(/\r?\n/).find((l) => /staleness/.test(l));
-    return { ok: !warn, saw: warn ? warn.replace(/\s*\|\s*/g, ' | ').replace(/sha \w+/, 'sha <sha>') : 'quiet' };
+    const after = (project) => {
+      for (const i of [1, 2, 3]) { scratch(s.dir('a', project), `${i}\n`); commit(s.dir('a', project), `${project} ${i}`); }
+      return (/is \d+ commits behind/.exec(check(s.dir('a', API)).out) || ['quiet'])[0];
+    };
+    const [theirs, own] = [after(WEB), after(API)];
+    return { ok: theirs === 'quiet' && own === 'is 4 commits behind', saw: `after theirs: ${theirs} | after its own: ${own}` };
   } },
-  { n: '8', open: "the skills' words, P33-S14", name: '`git add -A` run from the project folder', async run(s) {
+  { n: '8', name: "The skill's own git commands, run from the project folder", async run(s) {
+    const text = fs.readFileSync(path.join(__dirname, '..', 'resources', 'skills', 'next-step', 'SKILL.md'), 'utf8');
+    const said = (re) => (re.exec(text) || ['', 'nothing'])[1];
+    const [status, add] = [said(/Also run `git (status[^`]*)`/), said(/Stage only[^`]*`git (add[^`]*)`/)];
     scratch(s.dir('a', API)); scratch(s.dir('a', WEB));
-    sh(s.dir('a', API), 'add', '-A');
-    const all = sh(s.a, 'diff', '--cached', '--name-only').split('\n');
-    sh(s.a, 'reset', '-q'); sh(s.dir('a', API), 'add', '--', '.');
-    const own = sh(s.a, 'diff', '--cached', '--name-only').split('\n');
-    return { ok: all.length === 1, saw: `stages ${all.join(' and ')}; \`git add -- .\` stages ${own.join(' and ')}` };
+    const listed = trySh(s.dir('a', API), ...status.replace('status', 'status --porcelain').split(' ')).out;
+    trySh(s.dir('a', API), ...add.split(' '));
+    const staged = sh(s.a, 'diff', '--cached', '--name-only');
+    return { ok: listed === '?? api/scratch.txt' && staged === 'api/scratch.txt', saw: `git ${status}: ${listed} | git ${add}: ${staged}` };
   } },
   { n: 'top', name: "A project at its repo's top: the names, the checks and the view it always had", async run(s) {
     fs.cpSync(s.dir('b', API), s.b, { recursive: true });

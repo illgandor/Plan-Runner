@@ -8,8 +8,8 @@ const { measure, ROWS } = require('../scripts/subfolder-smoke');
 const rows = ROWS.filter((r) => !r.open);
 
 test('the proof still holds its three claims: one step id twice, a dirty neighbour, two presence ids, and the control', () => {
-  for (const n of ['2a', '2b', '2c', '3', '4a', '4b', '4c', '4d', '5a', '5b', '5c', 'top']) assert.ok(rows.some((r) => r.n === n), n);
-  assert.deepStrictEqual(ROWS.filter((r) => r.open).map((r) => r.n), ['6', '7b', '8']);
+  for (const n of ['2a', '2b', '2c', '3', '4a', '4b', '4c', '4d', '5a', '5b', '5c', '7b', '8', 'top']) assert.ok(rows.some((r) => r.n === n), n);
+  assert.deepStrictEqual(ROWS.filter((r) => r.open).map((r) => r.n), ['6']);
 });
 
 for (const row of rows) {

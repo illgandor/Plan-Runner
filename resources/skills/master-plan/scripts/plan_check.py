@@ -2,7 +2,7 @@
 """plan_check.py — conformance checker for the master-plan planning system.
 
 Stdlib-only. Copied into each project at planning/tools/plan_check.py by the
-master-plan skill. Run from the project root (or pass --root):
+master-plan skill. Run from the project folder (or pass --root):
 
     python planning/tools/plan_check.py                 # check; exit 0 = pass
     python planning/tools/plan_check.py --update-hashes # record immutable-file hashes
@@ -1014,7 +1014,8 @@ def check_progress(root: Path):
     # staleness tripwire — WARN only if the recorded sha is NOT an ancestor of
     # HEAD (divergent/unknown), or is >2 commits behind. Exact-equality cried
     # wolf on every clean close-out (the doc-closeout commit is 1 past the step
-    # commit recorded in Updated:). (P06-S02)
+    # commit recorded in Updated:). (P06-S02) `-- .` counts only commits that touch
+    # this project's folder: in a repo of several projects a neighbour's are not ours.
     m = re.search(r"HEAD: ([0-9a-f]{7,})", text)
     if m:
         rec = m.group(1)
@@ -1022,7 +1023,7 @@ def check_progress(root: Path):
             anc = subprocess.run(["git", "merge-base", "--is-ancestor", rec, "HEAD"],
                                  cwd=root, capture_output=True, timeout=10)
             if anc.returncode == 0:
-                cnt = subprocess.run(["git", "rev-list", "--count", f"{rec}..HEAD"],
+                cnt = subprocess.run(["git", "rev-list", "--count", f"{rec}..HEAD", "--", "."],
                                      cwd=root, capture_output=True, text=True, timeout=10)
                 behind = int(cnt.stdout.strip()) if cnt.returncode == 0 and cnt.stdout.strip() else 0
                 if behind > 2:
@@ -1282,15 +1283,15 @@ def check_paths(root: Path):
             for n, line in enumerate(read(f).splitlines(), 1):
                 if ABS_PATH_RE.search(line):
                     add("WARN", "paths are repo-relative",
-                        f"{rel}:{n} looks machine-local — use a repo-root-relative"
-                        f" path: {line.strip()[:60]}")
+                        f"{rel}:{n} looks machine-local — use a path relative to"
+                        f" the project folder: {line.strip()[:60]}")
 
 
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default=".", help="project root (default: cwd)")
+    ap.add_argument("--root", default=".", help="project folder (default: cwd)")
     ap.add_argument("--update-hashes", action="store_true",
                     help="record SHA-256 of SESSION_PROMPT.md + LOCKED/COMPLETE plans")
     ap.add_argument("--selftest", action="store_true",
