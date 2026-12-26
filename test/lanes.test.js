@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { readLanes, activePlan, doneSteps, laneView, laneRefresher, planText } = require('../src/lanes');
+const { readLanes, stepDoneElsewhere, activePlan, doneSteps, laneView, laneRefresher, planText } = require('../src/lanes');
 
 const progress = (next, plan, done) => [
   '# PROGRESS', '## ▶ NEXT STEP', ...next, '', '## Dashboard', '| Plan | Slug | Status | Done |', '|---|---|---|---|',
@@ -99,6 +99,47 @@ test('lanes: a missing git binary → each other lane reads unreadable, never a 
   const r = await readLanes(clone, 'Tyler', { bin: path.join(os.tmpdir(), 'no-such-git-binary') });
   assert.deepStrictEqual(r.lanes.map((l) => [l.lane, l.state]), [['Reno', 'unreadable'], ['Sam', 'unreadable']]);
   assert.deepStrictEqual(r.combined, { plan: 'PLAN-04', done: 2, total: 6 });
+});
+
+// P33-S13 (D-173): two projects in one repo, each with lanes Tyler and Reno and the same plan number.
+test('lanes: a subfolder project reads the trunk\'s copy of its own PROGRESS.md, never a neighbour\'s or a branch', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-lanes-sub-'));
+  const run = (cwd, t, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe', env: { ...process.env,
+    GIT_COMMITTER_DATE: `${t} +0000`, GIT_AUTHOR_DATE: `${t} +0000` } }).toString();
+  const work = path.join(root, 'work'), clone = path.join(root, 'clone');
+  run(root, 1700000000, 'init', '-q', '--bare', '-b', 'trunk', 'origin.git');
+  run(root, 1700000000, 'clone', '-q', 'origin.git', 'work');
+  run(work, 1700000000, 'checkout', '-q', '-B', 'trunk');
+  run(work, 1700000000, 'config', 'user.email', 't@example.com');
+  run(work, 1700000000, 'config', 'user.name', 'T');
+  const write = (name, reno, done) => {
+    fs.mkdirSync(path.join(work, name), { recursive: true });
+    fs.writeFileSync(path.join(work, name, 'PROGRESS.md'), progress(['NEXT[Tyler]: P04-S03', `NEXT[Reno]: ${reno}`], '04', done));
+  };
+  const land = (t, branch = 'trunk') => { run(work, t, 'add', '-A'); run(work, t, 'commit', '-qm', 'x'); run(work, t, 'push', '-q', 'origin', branch); };
+  write('a', 'P04-S02', [1]); write('My Game', 'P04-S05', [1]); land(1700000000);
+  run(root, 1700000000, 'clone', '-q', 'origin.git', 'clone');
+  const b = path.join(clone, 'My Game');
+
+  write('My Game', 'P04-S06', [1, 5]); land(1700000100);
+  write('a', 'P04-S03', [1, 2]); land(1700000200); // the neighbour is newer
+  run(work, 1700000000, 'checkout', '-q', '-b', 'reno/PLAN-04');
+  write('My Game', 'P04-S01', [1, 4]); write('.', 'P04-S01', [1, 4]); land(1700000300, 'reno/PLAN-04'); // whose PLAN-04? the name does not say
+  run(clone, 1700000000, 'fetch', '-q');
+
+  assert.deepStrictEqual(await readLanes(b, 'Tyler'), {
+    lanes: [{ lane: 'Reno', state: 'found', ref: 'origin/trunk', updatedAt: 1700000100000, next: 'P04-S06', doneThere: ['P04-S05'] }],
+    combined: { plan: 'PLAN-04', done: 2, total: 6 },
+  });
+  const done = (step) => stepDoneElsewhere(b, 'Tyler', step);
+  assert.deepStrictEqual([await done('P04-S05'), await done('P04-S02'), await done('P04-S04')], [true, false, false],
+    'its own trunk row counts; the neighbour\'s and the branch\'s do not');
+
+  const fresh = path.join(clone, 'fresh'); // a project nobody has pushed yet
+  fs.cpSync(b, fresh, { recursive: true });
+  assert.deepStrictEqual((await readLanes(fresh, 'Tyler')).lanes,
+    [{ lane: 'Reno', state: 'unreadable', ref: null, updatedAt: null, next: null, doneThere: [] }]);
+  assert.strictEqual(await stepDoneElsewhere(fresh, 'Tyler', 'P04-S05'), false);
 });
 
 test('lanes: parsers read the Dashboard total and only ✅ / 👤✅ rows of the plan', () => {

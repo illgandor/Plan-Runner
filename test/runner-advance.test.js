@@ -10,7 +10,6 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const { Runner, flush, tick } = require('./helpers/async-runner');
-const { measure, ROWS } = require('../scripts/subfolder-smoke');
 const { MASTER_PLAN_PROMPT, STEP_PROMPT } = require('../src/constants');
 const MODEL_LINE = '\n\nPlan Runner: this session runs on model (default) (engine claude).'; // D-150
 
@@ -124,11 +123,4 @@ test('NEXT: none finishes directly — no master-plan session started', async (t
     assert.equal(calls.start, 0, 'no session for a terminal "none"');
     assert.equal(done && done.state, 'done', 'finished');
   } finally { restore(); }
-});
-
-// P33-S12: two projects in one real repo, the real runner (scripts/subfolder-smoke.js).
-test('a finished step is counted beside a neighbour\'s unsaved or unpushed work; the project\'s own still stops it', async () => {
-  const rows = await measure(ROWS.filter((r) => ['4c', '4d', '4g'].includes(r.n)));
-  assert.strictEqual(rows.length, 3);
-  for (const r of rows) assert.ok(r.ok, `${r.n} ${r.name}: ${r.error || r.saw}`);
 });

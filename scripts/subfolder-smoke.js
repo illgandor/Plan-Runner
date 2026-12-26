@@ -1,10 +1,11 @@
-// P33-S10 — what a project in a SUBFOLDER of its repo meets, measured on a throwaway repo.
+// The proof that a project works in a SUBFOLDER of its repo, on a throwaway repo (measured by P33-S10, fixed by S11 to S13).
 //   node scripts/subfolder-smoke.js
 // Builds, under the system temp folder, a bare repo as the remote and two clones of it. The repo holds two
 // small master-plan projects, `api` and `web app` (a space in its name), with the same step ids and the same
 // two drivers. The REAL src/ modules run on them; a stub stands in for the agent session, so nothing here
 // starts Claude or Codex, touches a network or spends usage.
-// Each row prints `ok` or `BREAKS`. Exit 1 only when a row could not be measured.
+// Each row prints `ok` or `BREAKS`; any BREAKS is exit 1. A row marked `open` is not about src/: it names who
+// settles it, prints OPEN while it breaks, and does not fail the run. test/subfolder-e2e.test.js runs the rest.
 'use strict';
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -104,7 +105,13 @@ const started = (r) => r.sessions.length > 0;
 // A finished step: the lane's pointer moves to `none`, committed from the project folder and pushed.
 const closeOut = (lane) => async (cwd) => { setNext(cwd, lane, 'none'); land(cwd, `${S1}: done`); };
 
-// ---- the rows ---- each → { ok, saw }. `n` is the assumption's number in research 45 §2.
+// Lane bo as ann's clone sees it, in one project.
+const laneOf = async (s, project) => (await lanes.readLanes(s.dir('a', project), 'ann')).lanes[0];
+const closeOutTop = async (cwd) => { // only PROGRESS.md, so the neighbour's file stays unsaved
+  setNext(cwd, 'bo', 'none'); sh(cwd, 'commit', '-q', '-m', `${S1}: done`, '--', 'PROGRESS.md'); sh(cwd, 'push', '-q');
+};
+
+// ---- the rows ---- each → { ok, saw }. `n` is the assumption's number in research 45 §2; `top` is the control.
 const ROWS = [
   { n: '1', name: 'The pointer, and where the session runs', async run(s) {
     const cwd = s.dir('a', WEB), r = await drive(cwd, 'ann');
@@ -140,6 +147,18 @@ const ROWS = [
   { n: '3', name: 'The presence id', async run(s) {
     const [x, y] = [projectId(s.dir('a', API)), projectId(s.dir('a', WEB))];
     return { ok: x !== y, saw: x === y ? 'one id for both projects' : 'two ids' };
+  } },
+  { n: '3b', name: 'The presence id, with a space in it, on the real server', async run(s) {
+    const id = projectId(s.dir('a', WEB));
+    const { createServer } = require('../presence-server/server');
+    const srv = createServer({ token: 't' });
+    await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
+    const cfg = { url: `http://127.0.0.1:${srv.address().port}`, token: 't' };
+    const as = (user) => ({ ctx: { cfg, project: id, user } });
+    const sent = await presence.heartbeat({ state: 'running', step: S1 }, as('ann'));
+    const seen = await presence.peers(as('bo'));
+    srv.closeAllConnections(); await new Promise((r) => { srv.close(r); });
+    return { ok: sent === true && seen.length === 1 && seen[0].step === S1, saw: `beat ${sent}, peers ${JSON.stringify((seen || []).map((p) => p.user))}` };
   } },
   { n: '4a', name: "A neighbour's unsaved file, at Start, level with the remote", async run(s) {
     scratch(s.dir('a', WEB));
@@ -182,28 +201,31 @@ const ROWS = [
     return { ok: dirty.end === 'needs-you' && /uncommitted changes/.test(dirty.detail)
       && ahead.end === 'needs-you' && /not pushed/.test(ahead.detail), saw: `${dirty.detail} | ${ahead.detail}` };
   } },
-  { n: '5a', name: "The other lane, on its branch", async run(s) {
+  { n: '5a', name: 'The other lane, from its own project and not from the neighbour', async run(s) {
     const theirs = s.dir('b', API);
-    sh(s.b, 'checkout', '-q', '-b', 'bo/PLAN-01');
-    setDone(theirs, S1); setNext(theirs, 'bo', S2); commit(theirs, 'S01 done');
-    sh(s.b, 'push', '-q', '-u', 'origin', 'bo/PLAN-01'); sh(s.a, 'fetch', '-q');
-    const [l] = (await lanes.readLanes(s.dir('a', API), 'ann')).lanes;
-    return { ok: l.state === 'found' && l.next === S2, saw: `${l.lane}: ${l.state}, next ${l.next}` };
+    setDone(theirs, S1); setNext(theirs, 'bo', 'none'); land(theirs, 'S01 done'); sh(s.a, 'fetch', '-q');
+    const [x, y] = [await laneOf(s, API), await laneOf(s, WEB)];
+    return { ok: x.next === 'none' && x.doneThere.join() === S1 && y.next === S2 && !y.doneThere.length,
+      saw: `in api, bo: next ${x.next}, done [${x.doneThere}] | in web app, bo: next ${y.next}, done [${y.doneThere}]` };
   } },
   { n: '5b', name: 'The other lane, when the repo has a PROGRESS.md at its top too', async run(s) {
     fs.copyFileSync(path.join(s.dir('b', WEB), 'PROGRESS.md'), path.join(s.b, 'PROGRESS.md'));
-    sh(s.b, 'checkout', '-q', '-b', 'bo/PLAN-01');
     land0(s.b, 'an index at the top'); sh(s.a, 'fetch', '-q');
-    const [l] = (await lanes.readLanes(s.dir('a', API), 'ann')).lanes;
-    const right = readPointer(s.dir('b', API), 'bo');
-    return { ok: l.next === right, saw: `${l.lane}: next ${l.next}; its real pointer is ${right}` };
+    const l = await laneOf(s, API), right = readPointer(s.dir('b', API), 'bo');
+    return { ok: l.next === right, saw: `bo: next ${l.next}; its real pointer is ${right}` };
   } },
   { n: '5c', name: '"Your wait is over", the step done on the trunk', async run(s) {
     setDone(s.dir('b', API), S1); land(s.dir('b', API), 'S01 done'); sh(s.a, 'fetch', '-q');
     const over = await lanes.stepDoneElsewhere(s.dir('a', API), 'ann', S1);
-    return { ok: over, saw: over ? 'told' : 'never told' };
+    const other = await lanes.stepDoneElsewhere(s.dir('a', WEB), 'ann', S1); // same id, not done there
+    return { ok: over && !other, saw: `${over ? 'told' : 'never told'}; the neighbour is ${other ? 'told too' : 'not told'}` };
   } },
-  { n: '6', name: 'One lane, PLAN-01 in both projects: the branch name', async run(s) {
+  { n: '5d', name: 'The other lane, folder opened in another letter case', async run(s) {
+    if (process.platform !== 'win32') return { ok: true, saw: 'not on Windows: another case is another folder' };
+    const l = await laneOf(s, WEB.toUpperCase());
+    return { ok: l.next === S2, saw: `bo: ${l.state}, next ${l.next}` };
+  } },
+  { n: '6', open: 'a rule for branch names, P33-S15', name: 'One lane, PLAN-01 in both projects: the branch name', async run(s) {
     for (const [clone, project] of [['a', API], ['b', WEB]]) {
       sh(s[clone], 'checkout', '-q', '-b', 'bo/PLAN-01');
       scratch(s.dir(clone, project)); commit(s.dir(clone, project), `bo on ${project}`);
@@ -216,7 +238,7 @@ const ROWS = [
     const r = check(s.dir('a', WEB));
     return { ok: r.code === 0, saw: r.last };
   } },
-  { n: '7b', name: "plan_check.py after a neighbour's three commits", async run(s) {
+  { n: '7b', open: 'the checker, P33-S14', name: "plan_check.py after a neighbour's three commits", async run(s) {
     edit(s.dir('a', API), (t) => t.replace(/^Updated:.*$/m, `$& · HEAD: ${sh(s.a, 'rev-parse', '--short', 'HEAD')}`));
     commit(s.dir('a', API), 'api closes out');
     for (const i of [1, 2, 3]) { scratch(s.dir('a', WEB), `${i}\n`); commit(s.dir('a', WEB), `web app ${i}`); }
@@ -224,7 +246,7 @@ const ROWS = [
     const warn = r.out.split(/\r?\n/).find((l) => /staleness/.test(l));
     return { ok: !warn, saw: warn ? warn.replace(/\s*\|\s*/g, ' | ').replace(/sha \w+/, 'sha <sha>') : 'quiet' };
   } },
-  { n: '8', name: '`git add -A` run from the project folder', async run(s) {
+  { n: '8', open: "the skills' words, P33-S14", name: '`git add -A` run from the project folder', async run(s) {
     scratch(s.dir('a', API)); scratch(s.dir('a', WEB));
     sh(s.dir('a', API), 'add', '-A');
     const all = sh(s.a, 'diff', '--cached', '--name-only').split('\n');
@@ -232,32 +254,19 @@ const ROWS = [
     const own = sh(s.a, 'diff', '--cached', '--name-only').split('\n');
     return { ok: all.length === 1, saw: `stages ${all.join(' and ')}; \`git add -- .\` stages ${own.join(' and ')}` };
   } },
-];
-
-// The rules PLAN-33 §5 froze. R1 and R2 (the claim ref), R4 and R5 (the git checks) are built and gone: rows 2a
-// to 2c and 4a to 4g run the real code. R3 runs the real id on the real server; R6 waits for S13.
-const RULES = [
-  { n: 'R3', name: 'The presence id <remote>#<key>, key with a space, on the real server', async run(s) {
-    const id = projectId(s.dir('a', WEB));
-    const { createServer } = require('../presence-server/server');
-    const srv = createServer({ token: 't' });
-    await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
-    const cfg = { url: `http://127.0.0.1:${srv.address().port}`, token: 't' };
-    const as = (user) => ({ ctx: { cfg, project: id, user } });
-    const sent = await presence.heartbeat({ state: 'running', step: S1 }, as('ann'));
-    const seen = await presence.peers(as('bo'));
-    srv.closeAllConnections(); await new Promise((r) => { srv.close(r); });
-    return { ok: sent === true && seen.length === 1 && seen[0].step === S1, saw: `beat ${sent}, peers ${JSON.stringify((seen || []).map((p) => p.user))}` };
-  } },
-  { n: 'R6', name: '<trunk>:<prefix>/PROGRESS.md, folder opened in another letter case', async run(s) {
-    const show = (cwd) => {
-      const prefix = sh(cwd, 'rev-parse', '--show-prefix').replace(/\/$/, '');
-      return { prefix, code: trySh(cwd, 'show', `origin/main:${prefix}/PROGRESS.md`).code };
-    };
-    const right = show(s.dir('a', WEB));
-    if (process.platform !== 'win32') return { ok: right.code === 0, saw: 'the right case reads; the other case is another folder here' };
-    const other = show(s.dir('a', WEB.toUpperCase()));
-    return { ok: right.code === 0 && other.code === 0, saw: `"${right.prefix}" ${right.code ? 'fails' : 'reads'}, "${other.prefix}" ${other.code ? 'fails' : 'reads'}` };
+  { n: 'top', name: "A project at its repo's top: the names, the checks and the view it always had", async run(s) {
+    fs.cpSync(s.dir('b', API), s.b, { recursive: true });
+    land0(s.b, 'a project at the top'); sh(s.a, 'pull', '-q', '--ff-only');
+    await drive(s.a, 'bo');
+    const refs = sh(s.a, 'ls-remote', 'origin', 'refs/claims*').split(/\s+/).filter((x) => x.startsWith('refs/')).join();
+    const id = projectId(s.a);
+    scratch(s.dir('a', WEB)); // the whole repo is this project's, so unsaved work anywhere holds its step
+    const r = await drive(s.a, 'bo', { work: closeOutTop });
+    sh(s.b, 'checkout', '-q', '-b', 'bo/PLAN-01');
+    setNext(s.b, 'bo', S2); land0(s.b, 'bo moves on, on his branch'); sh(s.a, 'fetch', '-q');
+    const l = await laneOf(s, '.');
+    return { ok: refs === `refs/claims/${S1}` && !id.includes('#') && r.end === 'needs-you' && /uncommitted changes/.test(r.detail)
+      && l.ref === 'origin/bo/PLAN-01' && l.next === S2, saw: `${refs} | ${id.includes('#') ? 'id has a key' : 'plain id'} | ${r.detail} | bo: next ${l.next} (${l.ref})` };
   } },
 ];
 
@@ -268,12 +277,12 @@ function check(cwd) {
   return { code: r.status, out: r.stdout, last: r.stdout.trim().split(/\r?\n/).pop() };
 }
 
-// Every row on its own fresh repo. → [{ n, name, ok, saw }]; a row that throws carries `error` instead.
+// Every row on its own fresh repo. → [{ n, name, open, ok, saw }]; a row that throws carries `error` instead.
 async function measure(rows = ROWS) {
   const out = [];
-  for (const { n, name, run } of rows) {
+  for (const { n, name, open, run } of rows) {
     const s = build();
-    try { out.push({ n, name, ...await run(s) }); } catch (e) { out.push({ n, name, error: String((e && e.stderr) || (e && e.stack) || e).trim() }); }
+    try { out.push({ n, name, open, ...await run(s) }); } catch (e) { out.push({ n, name, open, error: String((e && e.stderr) || (e && e.stack) || e).trim() }); }
     finally { s.clean(); }
   }
   return out;
@@ -281,16 +290,14 @@ async function measure(rows = ROWS) {
 
 async function main() {
   let bad = 0;
-  for (const [title, rows] of [['Today', ROWS], ['The rules of PLAN-33 §5, tried by hand', RULES]]) {
-    console.log(`\n${title}`);
-    for (const r of await measure(rows)) {
-      if (r.error) bad++;
-      console.log(`${r.n.padEnd(3)} ${(r.error ? 'ERROR' : r.ok ? 'ok' : 'BREAKS').padEnd(6)} ${r.name}\n           ${r.error || r.saw}`);
-    }
+  for (const r of await measure()) {
+    const word = r.error ? 'ERROR' : r.ok ? 'ok' : r.open ? 'OPEN' : 'BREAKS';
+    if (word === 'ERROR' || word === 'BREAKS') bad++;
+    console.log(`${r.n.padEnd(3)} ${word.padEnd(6)} ${r.name}${word === 'OPEN' ? ` — ${r.open}` : ''}\n           ${r.error || r.saw}`);
   }
   return bad ? 1 : 0;
 }
 
 if (require.main === module) main().then((code) => { process.exitCode = code; });
 
-module.exports = { build, drive, measure, ROWS, RULES };
+module.exports = { build, drive, measure, ROWS };

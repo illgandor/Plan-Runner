@@ -6,7 +6,6 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { projectKey } = require('../src/project-key');
-const { measure, ROWS } = require('../scripts/subfolder-smoke');
 
 // refKey is written out, never computed here: both drivers' PCs must build the same ref, release after release.
 const API = { prefix: 'api', key: 'api', refKey: 'api-14c2529e' };
@@ -42,13 +41,4 @@ test('outside a git repo, and with no git, all four are empty', () => {
   const none = { top: '', prefix: '', key: '', refKey: '' };
   assert.deepStrictEqual(projectKey(fs.mkdtempSync(path.join(os.tmpdir(), 'no-repo-'))), none);
   assert.deepStrictEqual(projectKey('.', { exec: () => { throw new Error('ENOENT'); } }), none);
-});
-
-// The real runner on a real two-project repo (scripts/subfolder-smoke.js). 2a two drivers, 2b one driver
-// on one PC (it fails when any of take, reclaim, holder or release drops the key), 2c the claim still
-// guards inside one project.
-test('two projects in one repo run the same step id at once, and neither is refused', async () => {
-  const rows = await measure(ROWS.filter((r) => ['2a', '2b', '2c', '3'].includes(r.n)));
-  assert.strictEqual(rows.length, 4);
-  for (const r of rows) assert.ok(r.ok, `${r.n} ${r.name}: ${r.error || r.saw}`);
 });

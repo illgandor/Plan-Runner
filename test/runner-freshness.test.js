@@ -10,7 +10,6 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const { Runner, gitState, trunkRef, flush, tick } = require('./helpers/async-runner');
-const { measure, ROWS } = require('../scripts/subfolder-smoke');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-fresh-'));
@@ -358,11 +357,4 @@ test('a top-level project makes exactly the git calls it made before P33-S12; a 
   assert.ok(!laned.some((c) => c.includes('-- .')), laned.join(' | '));
   assert.deepStrictEqual(await calls({ fetch: false, key: 'api' }), [`${status} -- .`, ahead, behind]);
   assert.deepStrictEqual(await calls({ fetch: false, key: 'api', stepEnd: true }), [`${status} -- .`, `${ahead} -- .`, behind]);
-});
-
-// Two projects in one real repo, the real runner (scripts/subfolder-smoke.js).
-test('at Start a neighbour\'s unsaved file stops nothing; its unpushed commit still means diverged; the project\'s own file stops it', async () => {
-  const rows = await measure(ROWS.filter((r) => ['4a', '4b', '4e', '4f'].includes(r.n)));
-  assert.strictEqual(rows.length, 4);
-  for (const r of rows) assert.ok(r.ok, `${r.n} ${r.name}: ${r.error || r.saw}`);
 });
