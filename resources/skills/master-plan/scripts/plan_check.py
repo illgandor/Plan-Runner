@@ -255,6 +255,18 @@ def roster_lanes(progress_text):
             if p.strip()] if m else []
 
 
+def roster_steps(progress_text, lane):
+    """The step ids an accepted split gives `lane` on the roster line (`Lanes: ann =
+    S02, S04 (src/**) · bo = S03 (…)`), which may wrap. [] when the line gives no
+    split: relay projects have none, and whose step is whose is then unknown."""
+    nn = re.search(r"^## Board — PLAN-(\d{2}) \(active\)", progress_text, re.M)
+    m = re.search(r"^Drivers:.*(?:\n(?!\s*$|\||#|Lane-ignore:).*)*", progress_text, re.M)
+    split = m.group(0).partition("Lanes:")[2] if m and nn else ""
+    own = re.search(rf"(?:^|[·\s]){re.escape(lane)}\s*=([^(·=]*)", split)
+    return [f"P{nn.group(1)}-{s}" for s in
+            re.findall(r"\bS\d{2}[ab]?\b", own.group(1))] if own else []
+
+
 def lane_id_rules(progress_text):
     """§Lane ids' two WARNs (D-129), as (check, detail) rows. A lane tag is only
     meaningful when the roster's mode is parallel — relay and solo share one
@@ -279,8 +291,9 @@ def lane_id_rules(progress_text):
 
 
 def lane_rules(progress_text, plan_text):
-    """Research 07 §4.1's four provable lane defects, as (check, detail) rows the
-    caller adds as FAILs. All four are gated on the file carrying at least one
+    """Research 07 §4.1's four provable lane defects and P33-S08's three waits that
+    cannot end, as (check, detail) rows the caller adds as FAILs.
+    All are gated on the file carrying at least one
     `NEXT[<lane>]:` pointer, so a solo PROGRESS.md runs today's rule set
     unchanged (INV-5) — this project is solo and its own output must not move by
     a single line. They FAIL rather than WARN because each is provable from the
@@ -336,6 +349,35 @@ def lane_rules(progress_text, plan_text):
             out.append(("WAIT names a step in the plan",
                         f"'{lane}' waits on {tgt}, which is not a step of this"
                         " plan — that lane can never unblock"))
+    # F-e..F-g (P33-S08) — a wait that is over, or that nobody can end. Read from
+    # PROGRESS.md alone, so they hold with no live step and no plan text.
+    glyph = dict(re.findall(r"^\|\s*(P\d{2}-S\d{2}[ab]?)\s*\|[^|]*\|[^|]*\|\s*([^|\s]*)",
+                            progress_text, re.M))
+    base = lambda sid: re.sub(r"[ab]$", "", sid)
+    waiting = []
+    for lane, t in ptrs:
+        if not t.startswith("WAIT "):
+            continue
+        tgt = t[len("WAIT "):]
+        # A split step (S02a, S02b) is finished when every part is.
+        rows = [glyph[tgt]] if tgt in glyph else [
+            g for sid, g in glyph.items() if base(sid) == tgt]
+        if rows and all(g in ("✅", "👤✅") for g in rows):
+            out.append(("WAIT names an unfinished step",
+                        f"'{lane}' waits on {tgt}, which is ✅ on the board — the wait"
+                        f" is over, so write NEXT[{lane}]'s own next step"))
+            continue
+        waiting.append(f"'{lane}' on {tgt}")
+        if base(tgt) in map(base, roster_steps(progress_text, lane)):
+            out.append(("WAIT names another lane's step",
+                        f"'{lane}' waits on {tgt}, which the roster line gives to"
+                        f" '{lane}' — nobody else will finish it"))
+    # ponytail: with a third lane live, two lanes waiting on each other pass. Three
+    # drivers are out of scope (LANE_WIDTH); compare roster_steps() pairwise if not.
+    if len(waiting) > 1 and not live:
+        out.append(("lanes do not wait on each other",
+                    f"{' · '.join(waiting)} — no lane has a step to run, so no wait"
+                    " can end"))
     return out
 
 
@@ -709,6 +751,12 @@ def check_progress(root: Path):
                 f"{len(block)} lines — pointer only, never restate the step")
         ptrs = [m for m in (NEXT_RE.match(ln) for ln in block) if m]
         lanes = {m.group(1) for m in ptrs}  # None = the bare, solo form
+        for ln in block:
+            # Each lane's line on its own: one good line used to vouch for them all.
+            if re.match(r"\s*NEXT\s*\[", ln) and not NEXT_RE.match(ln):
+                add("FAIL", "▶ NEXT STEP lane line format",
+                    f'"{ln[:60]}" is not "NEXT[<lane>]: P##-S##[ab] | PLAN COMPLETE'
+                    ' | none | WAIT P##-S##"')
         if not ptrs:
             add("FAIL", "▶ NEXT STEP pointer format",
                 'no line matching "NEXT[<lane>]: P##-S##[ab] | PLAN COMPLETE | none'

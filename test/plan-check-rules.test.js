@@ -107,3 +107,75 @@ test('the shipped checker accepts lane-tagged ids only where §Lane ids says', (
     fs.rmSync(path.dirname(dir), { recursive: true, force: true });
   }
 });
+
+// P33-S08 (D-167, CONTRACTS §plan_check rules): a lane's WAIT that is over, or that nobody can end,
+// fails, and so does one lane's unreadable line beside a good one. Same fixture, two steps, two lanes.
+const WAIT_FAILS = {
+  over: 'WAIT names an unfinished step',
+  own: "WAIT names another lane's step",
+  circle: 'lanes do not wait on each other',
+  line: '▶ NEXT STEP lane line format',
+};
+
+/** Runs the shipped checker on the two pointers. Returns its exit code, its output and its FAIL names. */
+function checkLanes(t, ann, bo, { done = [], roster = 'ann · bo — relay.', board = (b) => b } = {}) {
+  const { spawnSync } = require('child_process');
+  const { make } = require('../scripts/adaptive-smoke');
+  const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pr-wait-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dir = make(path.join(tmp, 'fixture'));
+  const prog = path.join(dir, 'PROGRESS.md');
+  let text = fs.readFileSync(prog, 'utf8')
+    .replace(/^NEXT: .*$/m, `NEXT[ann]: ${ann}\nNEXT[bo]:${bo && ' ' + bo}`)
+    .replace('## Board — PLAN-01 (active)\n', `$&Drivers: ${roster}\n`);
+  for (const id of done) {
+    text = text.replace(new RegExp(`^(\\| ${id} .*\\| )⬜ \\| \\|$`, 'm'), '$1✅ | 2026-12-26 · abc1234 |');
+  }
+  fs.writeFileSync(prog, board(text));
+  const r = spawnSync('python', ['planning/tools/plan_check.py'],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  const fails = r.stdout.split(/\r?\n/).filter((l) => l.startsWith('FAIL |')).map((l) => l.split('|')[1].trim());
+  return { status: r.status, out: r.stdout, fails };
+}
+const waitFails = (r) => r.fails.filter((f) => Object.values(WAIT_FAILS).includes(f));
+
+test('a WAIT on an unfinished step of the other lane passes', (t) => {
+  const r = checkLanes(t, 'P01-S01', 'WAIT P01-S01 — then P01-S02');
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.out, /PASS: 0 failure\(s\)/);
+  const split = 'ann · bo — parallel.  Lanes: ann = S01 (tier.txt) · bo = S02 (done.txt)';
+  assert.strictEqual(checkLanes(t, 'P01-S01', 'WAIT P01-S01', { roster: split }).status, 0);
+});
+
+test('a WAIT on a finished step fails, and a split step is finished only with its last part', (t) => {
+  const r = checkLanes(t, 'P01-S02', 'WAIT P01-S01', { done: ['P01-S01'] });
+  assert.strictEqual(r.status, 1);
+  assert.deepStrictEqual(waitFails(r), [WAIT_FAILS.over], r.out);
+  // With no live step the checker reads no plan; the board alone is enough.
+  assert.deepStrictEqual(waitFails(checkLanes(t, 'none', 'WAIT P01-S01', { done: ['P01-S01'] })), [WAIT_FAILS.over]);
+
+  const parts = (b) => (text) => text.replace(/^\| P01-S01 .*$/m,
+    `| P01-S01a | One | M1 | ✅ | 2026-12-26 · abc1234 |\n| P01-S01b | Two | M1 | ${b} | |`);
+  const wait = (glyph) => waitFails(checkLanes(t, 'P01-S01b', 'WAIT P01-S01', { board: parts(glyph) }));
+  assert.deepStrictEqual(wait('⬜'), []);
+  assert.deepStrictEqual(wait('👤✅'), [WAIT_FAILS.over]);
+});
+
+test('a lane that waits on its own step fails, and so do two lanes that wait on each other', (t) => {
+  const roster = 'ann · bo — parallel.  Lanes: ann = S01 (tier.txt)\n· bo = S02 (done.txt)';
+  const own = checkLanes(t, 'P01-S01', 'WAIT P01-S02', { roster });
+  assert.strictEqual(own.status, 1);
+  assert.deepStrictEqual(waitFails(own), [WAIT_FAILS.own], own.out);
+
+  const circle = checkLanes(t, 'WAIT P01-S02', 'WAIT P01-S01');
+  assert.strictEqual(circle.status, 1);
+  assert.deepStrictEqual(waitFails(circle), [WAIT_FAILS.circle], circle.out);
+});
+
+test('a malformed lane line fails by itself, beside a good one', (t) => {
+  for (const bad of ['', 'WAIT', 'WAIT S01', 'wait P01-S01', 'WAIT on P01-S01']) {
+    const r = checkLanes(t, 'P01-S01', bad);
+    assert.strictEqual(r.status, 1, bad);
+    assert.deepStrictEqual(r.fails, [WAIT_FAILS.line], r.out);
+  }
+});
