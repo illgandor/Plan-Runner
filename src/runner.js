@@ -34,10 +34,20 @@ const { logRejection } = require('./rejections');
 // past stranded work (that's how P02-S05 got lost). Returns { clean, pushed }; a non-git repo
 // or no-upstream never blocks. Injected on the Runner so tests can stub it.
 // `laned` (P26-S02, research 13 §4) adds three answers a two-driver project needs at run start:
-// does the branch have an upstream, its name, and how many commits origin/main has that HEAD
-// lacks (0 when origin/main is absent). Same one fetch; a solo call runs no extra git command.
+// does the branch have an upstream, its name, and how many commits the trunk (`trunk`, a trunkRef)
+// has that HEAD lacks (0 when it is absent). Same one fetch; a solo call runs no extra git command.
 // Async (P30-S04): a 20 s fetch on a dead network stalls this project's loop, never the process.
 const execFileP = promisify(execFile);
+
+// The remote's default branch as `origin/<name>` (§Kept warning, D-172); `origin/main` when git has
+// no record of one. Local read, no network.
+async function trunkRef(cwd) {
+  try {
+    return (await execFileP('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+      { cwd, encoding: 'utf8', windowsHide: true })).stdout.trim() || 'origin/main';
+  } catch { return 'origin/main'; }
+}
+
 async function gitState(cwd, { fetch = true, laned = false } = {}) {
   const git = async (args, opts) => (await execFileP('git', args,
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts })).stdout.trim();
@@ -59,11 +69,12 @@ async function gitState(cwd, { fetch = true, laned = false } = {}) {
       behind = (await git(['rev-list', '--count', 'HEAD..@{u}'])) !== '0';
     } catch { pushed = true; behind = false; upstream = false; } // no upstream → n/a
     if (!laned) return { clean, pushed, behind };
-    let behindMain = 0;
-    try { behindMain = Number(await git(['rev-list', '--count', 'HEAD..origin/main'])) || 0; } catch { /* no origin/main */ }
-    return { clean, pushed, behind, upstream, branch: await git(['rev-parse', '--abbrev-ref', 'HEAD']), behindMain };
+    const trunk = await trunkRef(cwd);
+    let behindTrunk = 0;
+    try { behindTrunk = Number(await git(['rev-list', '--count', `HEAD..${trunk}`])) || 0; } catch { /* no such ref */ }
+    return { clean, pushed, behind, upstream, branch: await git(['rev-parse', '--abbrev-ref', 'HEAD']), trunk, behindTrunk };
   } catch { // not a git repo → don't block
-    return laned ? { clean: true, pushed: true, behind: false, upstream: true, branch: '', behindMain: 0 }
+    return laned ? { clean: true, pushed: true, behind: false, upstream: true, branch: '', trunk: 'origin/main', behindTrunk: 0 }
       : { clean: true, pushed: true, behind: false };
   }
 }
@@ -340,7 +351,8 @@ class Runner extends EventEmitter {
     this.stopRequested = false;
     this.stepsRun = 0;
     this._startedAtMs = this.now();
-    this._mainWarned = false;
+    this._trunkWarned = false; // each kept warning goes out once a run (§Kept warning)
+    this._unclaimedWarned = false;
     this._runNext();
   }
 
@@ -524,11 +536,13 @@ class Runner extends EventEmitter {
     if (laned && fresh.upstream === false)
       return this._finish('idle', `This branch has no upstream, so the other driver can't see its work — `
         + `run \`git push -u origin ${fresh.branch || '<branch>'}\`, then Start again.`);
-    // Laned + behind origin/main: a warning, never a block, once per run.
-    if (laned && fresh.behindMain > 0 && !this._mainWarned) {
-      this._mainWarned = true;
-      this.emit('status', { state: 'running', detail: `main has ${fresh.behindMain} commit`
-        + `${fresh.behindMain === 1 ? '' : 's'} this branch doesn't — pull main if the plan or contracts changed` });
+    // Laned + behind the trunk: a warning, never a block, once per run. A `notice`, not a status —
+    // the next status would overwrite it within the second (§Kept warning).
+    if (laned && fresh.behindTrunk > 0 && !this._trunkWarned) {
+      this._trunkWarned = true;
+      const trunk = fresh.trunk.replace(/^origin\//, '');
+      this.emit('notice', { text: `⚠ ${trunk} has ${fresh.behindTrunk} commit`
+        + `${fresh.behindTrunk === 1 ? '' : 's'} this branch doesn't — pull ${trunk} if the plan or contracts changed.` });
     }
     // §Not before: the suffix comes off here, before claims, tags, ledger, prompts or status see it.
     const held = splitNotBefore(readPointer(this.project.path, this.project.lane));
@@ -614,10 +628,13 @@ class Runner extends EventEmitter {
     if (claim && claim.verdict === 'held') return this._finish('idle', claimRefusal(claim.step, claim.holder));
     // Exit ≠ 0 with no `[rejected]` marker is infrastructure, not contention (offline, auth, no
     // origin, timeout): proceed UNCLAIMED, exactly as the freshness guard above already fails open —
-    // but SAY SO. Silence is the one unacceptable answer (INV-7).
-    if (claim && claim.verdict === 'unreachable')
-      this.emit('status', { state: 'running', step: next,
-        detail: `Could not reach the remote to claim ${claim.step} — running unclaimed.` });
+    // but SAY SO. Silence is the one unacceptable answer (INV-7) — so the one line a run gets also
+    // speaks for its later steps.
+    if (claim && claim.verdict === 'unreachable' && !this._unclaimedWarned) {
+      this._unclaimedWarned = true;
+      this.emit('notice', { text: `⚠ Could not reach the remote to claim ${claim.step} — running unclaimed. `
+        + 'Later steps in this run may be unclaimed too; this is said once.' });
+    }
     return this._runStep(next);
   }
 
@@ -1197,6 +1214,6 @@ ${this._lastText}`);
   }
 }
 
-module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, stopTimeReached, splitNotBefore,
+module.exports = { Runner, MAX_STEPS, MAX_RETRIES, RESUME_PROMPT, gitState, trunkRef, stopTimeReached, splitNotBefore,
   appendLedger, readLedger, buildDigest, stuckSignal, STUCK_REPEATS, openDiagnostic,
   DIAGNOSIS_SECTIONS };

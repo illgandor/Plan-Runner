@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const session = require('../src/session');
-const { Runner, gitState, flush, tick } = require('./helpers/async-runner');
+const { Runner, gitState, trunkRef, flush, tick } = require('./helpers/async-runner');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-fresh-'));
@@ -130,7 +130,7 @@ test('laned + no upstream: refuses to start, naming git push -u origin <branch>'
     r.claims = okClaims;
     const calls = [];
     r.gitCheck = (...a) => { calls.push(a); return { clean: true, pushed: true, behind: false,
-      upstream: false, branch: 'lane-tyler', behindMain: 0 }; };
+      upstream: false, branch: 'lane-tyler', trunk: 'origin/main', behindTrunk: 0 }; };
     const seen = [];
     r.on('status', (d) => seen.push(d));
     r.start(); await flush();
@@ -142,21 +142,22 @@ test('laned + no upstream: refuses to start, naming git push -u origin <branch>'
   } finally { f.restore(); }
 });
 
-test('laned + behind origin/main: warns once per run and the step starts', async () => {
+test('laned + behind the trunk: one notice per run, naming the trunk, and the step starts', async () => {
   const f = fakeSession();
   try {
     const r = new Runner(lanedProject('P01-S01'));
     r.claims = okClaims;
     r.gitCheck = () => ({ clean: true, pushed: true, behind: false,
-      upstream: true, branch: 'lane-tyler', behindMain: 3 });
-    const seen = [];
+      upstream: true, branch: 'lane-tyler', trunk: 'origin/trunk', behindTrunk: 3 });
+    const seen = [], notices = [];
     r.on('status', (d) => seen.push(d));
+    r.on('notice', (n) => notices.push(n.text));
     r.start(); await flush();
-    assert.strictEqual(f.calls.start, 1, 'behind main must never block');
+    assert.strictEqual(f.calls.start, 1, 'behind the trunk must never block');
     r._runNext(); await flush(); // a second step boundary in the same run
-    const warns = seen.filter((d) => /main has 3 commits this branch doesn't/.test(d.detail || ''));
-    assert.strictEqual(warns.length, 1, 'the warning fires once per run');
-    assert.match(warns[0].detail, /pull main if the plan or contracts changed/);
+    assert.strictEqual(notices.length, 1, 'the warning fires once per run');
+    assert.match(notices[0], /trunk has 3 commits this branch doesn't — pull trunk if the plan or contracts changed/);
+    assert.ok(!seen.some((d) => /commits this branch/.test(d.detail || '')), 'never a status, which the next one overwrites');
   } finally { f.restore(); }
 });
 
@@ -176,13 +177,13 @@ test('solo: gitCheck called exactly as before, no laned checks, step runs', asyn
   } finally { f.restore(); }
 });
 
-test('gitState laned on real repos: no upstream, branch name, commits behind origin/main', async () => {
+for (const trunk of ['main', 'trunk']) test(`gitState laned on real repos, trunk named ${trunk}: no upstream, branch name, commits behind`, async () => {
   const { execFileSync } = require('child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-laned-'));
   const run = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' }).toString().trim();
   const origin = path.join(root, 'origin');
   fs.mkdirSync(origin);
-  run(origin, 'init', '-q', '-b', 'main');
+  run(origin, 'init', '-q', '-b', trunk);
   run(origin, 'config', 'user.email', 't@example.com');
   run(origin, 'config', 'user.name', 'T');
   fs.writeFileSync(path.join(origin, 'a.txt'), 'x');
@@ -196,9 +197,15 @@ test('gitState laned on real repos: no upstream, branch name, commits behind ori
     run(origin, 'add', '-A');
     run(origin, 'commit', '-qm', n);
   }
-  const s = await gitState(clone, { laned: true }); // the one fetch pulls origin/main forward
+  const s = await gitState(clone, { laned: true }); // the one fetch pulls the trunk forward
   assert.strictEqual(s.upstream, false);
   assert.strictEqual(s.branch, 'lane-tyler');
-  assert.strictEqual(s.behindMain, 2);
+  assert.strictEqual(s.trunk, `origin/${trunk}`);
+  assert.strictEqual(s.behindTrunk, 2);
   assert.strictEqual(s.behind, false, 'no upstream still never blocks the solo freshness guard');
+});
+
+test('trunkRef falls back to origin/main when git records no default branch', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-notrunk-'));
+  assert.strictEqual(await trunkRef(dir), 'origin/main');
 });

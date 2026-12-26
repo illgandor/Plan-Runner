@@ -25,7 +25,7 @@ class Runner extends runner.Runner {
     super(project, opts);
     if (project && project.path && !fs.existsSync(path.join(project.path, '.git'))) {
       this.gitCheck = (_cwd, { laned = false } = {}) => (laned
-        ? { clean: true, pushed: true, behind: false, upstream: true, branch: '', behindMain: 0 }
+        ? { clean: true, pushed: true, behind: false, upstream: true, branch: '', trunk: 'origin/main', behindTrunk: 0 }
         : { clean: true, pushed: true, behind: false });
       this.headSha = () => null;
     }

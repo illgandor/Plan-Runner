@@ -160,7 +160,7 @@ const SHARED = (body) => `${body}\n\n## Board — PLAN-18 (active)\nDrivers: tyl
 function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: true, behind: false },
   to = 'none', holder = null, reclaimVerdict = 'taken' } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
-  const log = [], takes = [], releases = [], reclaims = [], statuses = [], shas = [];
+  const log = [], takes = [], releases = [], reclaims = [], statuses = [], shas = [], notices = [];
   const out = { done: null };
   const orig = {};
   for (const k of ['start', 'stop', 'interrupt', 'currentSessionId', 'defaultSend']) orig[k] = session[k];
@@ -189,7 +189,8 @@ function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: tr
   };
   r.on('done', (d) => { out.done = d; });
   r.on('status', (s) => statuses.push(s));
-  return { r, log, takes, releases, reclaims, statuses, shas, out,
+  r.on('notice', (n) => notices.push(n.text));
+  return { r, log, takes, releases, reclaims, statuses, shas, notices, out,
     restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
@@ -325,6 +326,7 @@ test('my own dead run\'s claim is reclaimed silently, leased on the sha just obs
     assert.equal(h.reclaims[0].driver, 'tyler');
     assert.deepEqual(h.shas, ['s2'], 'released under the RECLAIMED sha, not the dead run\'s');
     assert.ok(h.statuses.every((s) => !/unclaimed/.test(s.detail || '')), 'silent beyond the run log');
+    assert.deepEqual(h.notices, [], 'and no kept warning either');
   } finally { h.restore(); }
 });
 
@@ -359,9 +361,25 @@ test('a markerless failure runs the step UNCLAIMED and says so', async (t) => {
     h.r.start();
     await tick(t, 0);
     assert.deepEqual(h.log, ['take', 'session'], 'infrastructure is not contention — it proceeds');
-    assert.ok(h.statuses.some((s) => /unclaimed/.test(s.detail || '')),
-      'silence is the one unacceptable answer (INV-7)');
+    assert.equal(h.notices.length, 1, 'silence is the one unacceptable answer (INV-7)');
+    assert.match(h.notices[0], /P18-S03 — running unclaimed/);
+    assert.ok(h.statuses.every((s) => !/unclaimed/.test(s.detail || '')), 'a status would be overwritten (P33-S03)');
     assert.deepEqual(h.releases, [], 'it never held one, so it has nothing to give back');
+  } finally { h.restore(); }
+});
+
+test('unclaimed is said once a run, and again in the next run', async (t) => {
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
+  const h = claimHarness(p, t, { verdict: 'unreachable', to: null }); // the pointer never moves
+  try {
+    h.r.start();
+    await tick(t, 0);
+    h.r._runNext(); await tick(t, 0); // a second step boundary in the same run
+    assert.equal(h.log.filter((x) => x === 'take').length, 2, 'the claim is still tried every step');
+    assert.equal(h.notices.length, 1);
+    h.r.abort(); h.r.start();
+    await tick(t, 0);
+    assert.equal(h.notices.length, 2);
   } finally { h.restore(); }
 });
 

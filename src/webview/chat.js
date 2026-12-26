@@ -776,7 +776,7 @@
     '- An **owner step** (`[owner-gate: yes]` on its heading) starts no session: the run waits on you. Do it (see `OWNER_TODO.md`), then answer with what you saw — your answer starts the step with your report.',
     '- A step won\'t **start** on a checkout that is behind its remote, and won\'t **close** on uncommitted or unpushed work — the loop never builds on top of stranded commits.',
     '- On a two-driver (laned) project, a branch with **no upstream** won\'t start — it names the fix, `git push -u origin <branch>`.',
-    '- On a two-driver project, a branch **behind `origin/main`** gets one warning per run (never a block) — pull main if the plan or contracts changed.',
+    '- On a two-driver project, a branch **behind the trunk** (the remote\'s default branch) gets one warning per run in the chat (never a block) — pull the trunk if the plan or contracts changed.',
     "- On a two-driver project, a line per other lane under the status shows that lane's NEXT step, how many steps it has done that your board doesn't show (click to list them), and the plan's combined count — read from their pushed branch, so it is only as fresh as their last push. Read-only; solo projects show nothing.",
     '- At a plan boundary, the close-out session first *audits* the finished plan — spot-checking each step against the repo and filing a gap step for anything marked done but unmet — before closing it.',
     '',

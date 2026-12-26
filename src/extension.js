@@ -351,6 +351,7 @@ function ensureRunner() {
     if (d.state === 'done') notify('done', 'info', `Plan Runner: ${d.detail || 'run complete'}`);
     else if (d.state === 'error') notify('error', 'warn', `Plan Runner: ${d.detail || 'run errored'}`);
   });
+  runner.on('notice', (n) => post({ kind: 'info', text: n.text })); // §Kept warning: a chat row, not the status line
   // Mid-turn stall watchdog (P09-S05, D-030): one OS warning + panel line per silent window; the
   // turn is untouched. Dedupe via lastNotify so a re-armed stall on the same step won't spam.
   runner.on('stall', (s) => {

@@ -140,6 +140,23 @@ test('start: Off asks with a form, a plain folder is told why, On starts the run
   assert.deepStrictEqual(r.started, [A]);
 });
 
+// P33-S03 (§Kept warning): both shells turn a runner `notice` into an `info` row, and a status after
+// it leaves the row alone — live and on replay.
+test('a runner notice is posted as an info row in both shells, and a later status keeps it', async () => {
+  const r = await rig({ enabled: true });
+  await r.router.route(A, { type: 'start' });
+  const run = r.projects.runnerFor(A);
+  run.emit('notice', { text: '⚠ trunk has 3 commits' });
+  run.emit('status', { state: 'running', step: 'P01-S01', detail: 'Running P01-S01' });
+  const row = { kind: 'info', text: '⚠ trunk has 3 commits' };
+  assert.deepStrictEqual(r.posts.filter((x) => x.kind === 'info' && /trunk/.test(x.text)), [row]);
+  const replay = require('../orca/lib/replay.js').createReplay();
+  for (const x of r.posts) replay.add(x);
+  assert.ok(replay.items().some((x) => x.kind === 'info' && x.text === row.text), 'still there after the status');
+  const ext = fs.readFileSync(path.join(ROOT, 'src', 'extension.js'), 'utf8');
+  assert.match(ext, /runner\.on\('notice', \(n\) => post\(\{ kind: 'info', text: n\.text \}\)\)/);
+});
+
 test('setSetting clamps then writes through settings.set; unknown keys write nothing', async () => {
   const r = await rig();
   await r.router.route(A, { type: 'setSetting', key: 'maxTurns', value: 5000 });

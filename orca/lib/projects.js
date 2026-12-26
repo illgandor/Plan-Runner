@@ -17,6 +17,7 @@ const RUNNER_EVENTS = {
   done: (d) => ({ kind: 'done', ...d }),
   paused: (d) => ({ kind: 'paused', reason: d.reason }),
   resumed: () => ({ kind: 'resumed' }),
+  notice: (n) => ({ kind: 'info', text: n.text }), // §Kept warning: a chat row, not the status line
 };
 const REQUESTS = new Set(['session:permission-request', 'session:dialog-request']);
 
