@@ -290,6 +290,37 @@ def lane_id_rules(progress_text):
     return out
 
 
+def id_rules(progress_text, shards=()):
+    """P33-S09's three FAILs, as (check, detail) rows: a session, amendment or
+    decision id minted twice. Only a mint counts — a session heading, or a bullet
+    in the id's own section that opens `- <id> (` — so naming an id anywhere else
+    is never a second use. A lane tag is part of the id: S0136-T is not S0136-R.
+    `shards` = (name, text) of the rotated session logs: a hot heading that is
+    also in one is a second use too. Amendments and decisions are NOT compared
+    with the archive or the plans, which repeat them on purpose (a PARKED file
+    and its CLOSEOUT, a plan's §4 and the ledger)."""
+    lines = progress_text.splitlines()
+    archived = {m.group(1): f"in {name}" for name, text in shards
+                for m in map(SESSION_HEAD_RE.match, text.splitlines()) if m}
+    out = []
+    for kind, heading, mint in (
+            ("session", "Session log", SESSION_HEAD_RE),
+            ("amendment", "Amendments", re.compile(r"^- (A-P[\w-]*\d) \(")),
+            ("decision", "Decisions", re.compile(r"^- (D-[\w-]*\d) \("))):
+        seen = dict(archived) if kind == "session" else {}
+        for s, e in sections(lines, heading):
+            for i in range(s, e):
+                m = mint.match(lines[i])
+                if m and m.group(1) in seen:
+                    out.append((f"{kind} id is used once",
+                                f"{m.group(1)} on line {i + 1} is already"
+                                f" {seen[m.group(1)]} — give the newer entry the"
+                                " next free id"))
+                elif m:
+                    seen[m.group(1)] = f"on line {i + 1}"
+    return out
+
+
 def lane_rules(progress_text, plan_text):
     """Research 07 §4.1's four provable lane defects and P33-S08's three waits that
     cannot end, as (check, detail) rows the caller adds as FAILs.
@@ -793,6 +824,9 @@ def check_progress(root: Path):
         add("FAIL", chk, det)
     for chk, det in lane_id_rules(text):
         add("WARN", chk, det)
+    for chk, det in id_rules(text, [(f.name, read(f)) for f in sorted(
+            (root / "planning" / "archive").glob("SESSIONS-*.md"))]):
+        add("FAIL", chk, det)
 
     # Session log — ONE bare section (the solo form) or one per driver, never a mix.
     # Every section is validated independently under the same rules; validating only

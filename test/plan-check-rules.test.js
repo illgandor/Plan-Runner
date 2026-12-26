@@ -179,3 +179,88 @@ test('a malformed lane line fails by itself, beside a good one', (t) => {
     assert.deepStrictEqual(r.fails, [WAIT_FAILS.line], r.out);
   }
 });
+
+// P33-S09 (D-167, CONTRACTS §plan_check rules): an id minted on two entries fails; naming one again
+// does not. Same fixture, with entries put in its log, amendments and decisions.
+const ID_FAILS = ['session id is used once', 'amendment id is used once', 'decision id is used once'];
+const entry = (id, title = 'a session') => [`### ${id} — 2026-12-26 — ${title}`, '- Did: x.', '- Verified: x.',
+  '- Decisions: none.', '- Handoff: x.', '- Next: P01-S01 — x.', '- Notes: none.', ''].join('\n');
+
+/** Runs the shipped checker on the fixture with those entries added. `shard` is an archived session log. */
+function checkIds(t, { sessions = '', amendments = '(none)', decisions = '', shard, roster } = {}) {
+  const { spawnSync } = require('child_process');
+  const { make } = require('../scripts/adaptive-smoke');
+  const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pr-ids-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dir = make(path.join(tmp, 'fixture'));
+  const prog = path.join(dir, 'PROGRESS.md');
+  const put = (text, re, add) => {
+    assert.match(text, re, 'the fixture moved');
+    return text.replace(re, add);
+  };
+  let text = fs.readFileSync(prog, 'utf8');
+  text = put(text, /(## Amendments — active plan\r?\n)\(none\)/, (_, h) => h + amendments);
+  text = put(text, /^## Decisions.*\r?\n/m, (h) => h + decisions);
+  text = put(text, /^(?=### S0001 )/m, () => sessions);
+  if (roster) text = put(text, /^## Board — PLAN-01 \(active\)\r?\n/m, (h) => `${h}Drivers: ${roster}\n`);
+  fs.writeFileSync(prog, text);
+  if (shard) {
+    fs.mkdirSync(path.join(dir, 'planning', 'archive'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'planning', 'archive', 'SESSIONS-0126-0150.md'),
+      `<!-- PLANDOC:ARCHIVE v1 -->\n${shard}`);
+  }
+  const r = spawnSync('python', ['planning/tools/plan_check.py'],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  const fails = r.stdout.split(/\r?\n/).filter((l) => l.startsWith('FAIL |')).map((l) => l.split('|')[1].trim());
+  return { status: r.status, out: r.stdout, fails };
+}
+
+test('a session id on two headings fails, in one log, in two drivers\' logs, or in the archive', (t) => {
+  const twice = checkIds(t, { sessions: entry('S0136') + entry('S0136', 'another session') });
+  assert.strictEqual(twice.status, 1);
+  assert.deepStrictEqual(twice.fails, [ID_FAILS[0]], twice.out);
+  assert.match(twice.out, /S0136 on line \d+ is already on line \d+/);
+
+  const perDriver = checkIds(t, { sessions: `${entry('S0136')}\n## Session log — bo\n${entry('S0136')}` });
+  assert.ok(perDriver.fails.includes(ID_FAILS[0]), perDriver.out);
+
+  const rotated = checkIds(t, { sessions: entry('S0136'), shard: entry('S0136', 'the other lane') });
+  assert.deepStrictEqual(rotated.fails, [ID_FAILS[0]], rotated.out);
+  assert.match(rotated.out, /already in SESSIONS-0126-0150\.md/);
+});
+
+test('an amendment id minted twice fails', (t) => {
+  const r = checkIds(t, { amendments: '- A-P01-01 (2026-12-26, affects P01-S01): one.\n'
+    + '- A-P01-02 (2026-12-26, affects P01-S01): two.\n- A-P01-01 (2026-12-26, affects P01-S02): three.' });
+  assert.strictEqual(r.status, 1);
+  assert.deepStrictEqual(r.fails, [ID_FAILS[1]], r.out);
+});
+
+test('a decision id minted twice fails', (t) => {
+  const r = checkIds(t, { decisions: '- D-077 (2026-12-26): one.\n- D-077 (2026-12-26): another.\n' });
+  assert.strictEqual(r.status, 1);
+  assert.deepStrictEqual(r.fails, [ID_FAILS[2]], r.out);
+});
+
+test('naming an id again is not a second use', (t) => {
+  const r = checkIds(t, {
+    sessions: entry('S0136', 'after S0135, with A-P01-01 and D-077'),
+    amendments: '- A-P01-01 (2026-12-26, affects P01-S01): see D-077 and S0136.\n  A-P01-01 also moves a file.\n'
+      + '- A-P01-02 (2026-12-26, affects P01-S02): narrows A-P01-01.\n(A-P01-01 closes with PLAN-01.)',
+    decisions: '- D-077 (2026-12-26): a ruling.\n- D-078 (2026-12-26): retires D-077.\n(D-077 is the id A-P01-01 names.)\n',
+    shard: `${entry('S0135', 'before S0136')}- A-P01-01 (2026-12-26, affects P01-S01): copied at a park.\n`,
+  });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.deepStrictEqual(r.fails, []);
+});
+
+test('two lanes\' tagged ids with one number are two ids, and one lane\'s own repeat fails', (t) => {
+  const roster = 'tyler · reno — parallel.';
+  const amend = (id) => `- ${id} (2026-12-26, affects P01-S01): x.`;
+  const good = checkIds(t, { roster, sessions: entry('S0136-T') + entry('S0136-R'),
+    amendments: `${amend('A-P01-T01')}\n${amend('A-P01-R01')}` });
+  assert.strictEqual(good.status, 0, good.out);
+  const bad = checkIds(t, { roster, sessions: entry('S0136-T') + entry('S0136-T'),
+    amendments: `${amend('A-P01-T01')}\n${amend('A-P01-T01')}` });
+  assert.deepStrictEqual(bad.fails, ID_FAILS.slice(0, 2), bad.out);
+});
