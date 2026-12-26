@@ -11,7 +11,7 @@ judgment layer.
 A **step** is the unit one fresh agent session executes end-to-end.
 
 > **Agent-instructions file.** Where this file says `CLAUDE.md`, read it as "the
-> agent-instructions file at the repo root" — `CLAUDE.md` under Claude Code,
+> agent-instructions file in the project folder" — `CLAUDE.md` under Claude Code,
 > `AGENTS.md` under Codex. One file, named per engine.
 
 1. **Size to one context window.** The reference window is one fresh large-context

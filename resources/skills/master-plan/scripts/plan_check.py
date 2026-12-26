@@ -2,7 +2,7 @@
 """plan_check.py — conformance checker for the master-plan planning system.
 
 Stdlib-only. Copied into each project at planning/tools/plan_check.py by the
-master-plan skill. Run from the project root (or pass --root):
+master-plan skill. Run from the project folder (or pass --root):
 
     python planning/tools/plan_check.py                 # check; exit 0 = pass
     python planning/tools/plan_check.py --update-hashes # record immutable-file hashes
@@ -255,6 +255,18 @@ def roster_lanes(progress_text):
             if p.strip()] if m else []
 
 
+def roster_steps(progress_text, lane):
+    """The step ids an accepted split gives `lane` on the roster line (`Lanes: ann =
+    S02, S04 (src/**) · bo = S03 (…)`), which may wrap. [] when the line gives no
+    split: relay projects have none, and whose step is whose is then unknown."""
+    nn = re.search(r"^## Board — PLAN-(\d{2}) \(active\)", progress_text, re.M)
+    m = re.search(r"^Drivers:.*(?:\n(?!\s*$|\||#|Lane-ignore:).*)*", progress_text, re.M)
+    split = m.group(0).partition("Lanes:")[2] if m and nn else ""
+    own = re.search(rf"(?:^|[·\s]){re.escape(lane)}\s*=([^(·=]*)", split)
+    return [f"P{nn.group(1)}-{s}" for s in
+            re.findall(r"\bS\d{2}[ab]?\b", own.group(1))] if own else []
+
+
 def lane_id_rules(progress_text):
     """§Lane ids' two WARNs (D-129), as (check, detail) rows. A lane tag is only
     meaningful when the roster's mode is parallel — relay and solo share one
@@ -278,9 +290,41 @@ def lane_id_rules(progress_text):
     return out
 
 
+def id_rules(progress_text, shards=()):
+    """P33-S09's three FAILs, as (check, detail) rows: a session, amendment or
+    decision id minted twice. Only a mint counts — a session heading, or a bullet
+    in the id's own section that opens `- <id> (` — so naming an id anywhere else
+    is never a second use. A lane tag is part of the id: S0136-T is not S0136-R.
+    `shards` = (name, text) of the rotated session logs: a hot heading that is
+    also in one is a second use too. Amendments and decisions are NOT compared
+    with the archive or the plans, which repeat them on purpose (a PARKED file
+    and its CLOSEOUT, a plan's §4 and the ledger)."""
+    lines = progress_text.splitlines()
+    archived = {m.group(1): f"in {name}" for name, text in shards
+                for m in map(SESSION_HEAD_RE.match, text.splitlines()) if m}
+    out = []
+    for kind, heading, mint in (
+            ("session", "Session log", SESSION_HEAD_RE),
+            ("amendment", "Amendments", re.compile(r"^- (A-P[\w-]*\d) \(")),
+            ("decision", "Decisions", re.compile(r"^- (D-[\w-]*\d) \("))):
+        seen = dict(archived) if kind == "session" else {}
+        for s, e in sections(lines, heading):
+            for i in range(s, e):
+                m = mint.match(lines[i])
+                if m and m.group(1) in seen:
+                    out.append((f"{kind} id is used once",
+                                f"{m.group(1)} on line {i + 1} is already"
+                                f" {seen[m.group(1)]} — give the newer entry the"
+                                " next free id"))
+                elif m:
+                    seen[m.group(1)] = f"on line {i + 1}"
+    return out
+
+
 def lane_rules(progress_text, plan_text):
-    """Research 07 §4.1's four provable lane defects, as (check, detail) rows the
-    caller adds as FAILs. All four are gated on the file carrying at least one
+    """Research 07 §4.1's four provable lane defects and P33-S08's three waits that
+    cannot end, as (check, detail) rows the caller adds as FAILs.
+    All are gated on the file carrying at least one
     `NEXT[<lane>]:` pointer, so a solo PROGRESS.md runs today's rule set
     unchanged (INV-5) — this project is solo and its own output must not move by
     a single line. They FAIL rather than WARN because each is provable from the
@@ -336,6 +380,35 @@ def lane_rules(progress_text, plan_text):
             out.append(("WAIT names a step in the plan",
                         f"'{lane}' waits on {tgt}, which is not a step of this"
                         " plan — that lane can never unblock"))
+    # F-e..F-g (P33-S08) — a wait that is over, or that nobody can end. Read from
+    # PROGRESS.md alone, so they hold with no live step and no plan text.
+    glyph = dict(re.findall(r"^\|\s*(P\d{2}-S\d{2}[ab]?)\s*\|[^|]*\|[^|]*\|\s*([^|\s]*)",
+                            progress_text, re.M))
+    base = lambda sid: re.sub(r"[ab]$", "", sid)
+    waiting = []
+    for lane, t in ptrs:
+        if not t.startswith("WAIT "):
+            continue
+        tgt = t[len("WAIT "):]
+        # A split step (S02a, S02b) is finished when every part is.
+        rows = [glyph[tgt]] if tgt in glyph else [
+            g for sid, g in glyph.items() if base(sid) == tgt]
+        if rows and all(g in ("✅", "👤✅") for g in rows):
+            out.append(("WAIT names an unfinished step",
+                        f"'{lane}' waits on {tgt}, which is ✅ on the board — the wait"
+                        f" is over, so write NEXT[{lane}]'s own next step"))
+            continue
+        waiting.append(f"'{lane}' on {tgt}")
+        if base(tgt) in map(base, roster_steps(progress_text, lane)):
+            out.append(("WAIT names another lane's step",
+                        f"'{lane}' waits on {tgt}, which the roster line gives to"
+                        f" '{lane}' — nobody else will finish it"))
+    # ponytail: with a third lane live, two lanes waiting on each other pass. Three
+    # drivers are out of scope (LANE_WIDTH); compare roster_steps() pairwise if not.
+    if len(waiting) > 1 and not live:
+        out.append(("lanes do not wait on each other",
+                    f"{' · '.join(waiting)} — no lane has a step to run, so no wait"
+                    " can end"))
     return out
 
 
@@ -709,6 +782,12 @@ def check_progress(root: Path):
                 f"{len(block)} lines — pointer only, never restate the step")
         ptrs = [m for m in (NEXT_RE.match(ln) for ln in block) if m]
         lanes = {m.group(1) for m in ptrs}  # None = the bare, solo form
+        for ln in block:
+            # Each lane's line on its own: one good line used to vouch for them all.
+            if re.match(r"\s*NEXT\s*\[", ln) and not NEXT_RE.match(ln):
+                add("FAIL", "▶ NEXT STEP lane line format",
+                    f'"{ln[:60]}" is not "NEXT[<lane>]: P##-S##[ab] | PLAN COMPLETE'
+                    ' | none | WAIT P##-S##"')
         if not ptrs:
             add("FAIL", "▶ NEXT STEP pointer format",
                 'no line matching "NEXT[<lane>]: P##-S##[ab] | PLAN COMPLETE | none'
@@ -745,6 +824,9 @@ def check_progress(root: Path):
         add("FAIL", chk, det)
     for chk, det in lane_id_rules(text):
         add("WARN", chk, det)
+    for chk, det in id_rules(text, [(f.name, read(f)) for f in sorted(
+            (root / "planning" / "archive").glob("SESSIONS-*.md"))]):
+        add("FAIL", chk, det)
 
     # Session log — ONE bare section (the solo form) or one per driver, never a mix.
     # Every section is validated independently under the same rules; validating only
@@ -932,7 +1014,8 @@ def check_progress(root: Path):
     # staleness tripwire — WARN only if the recorded sha is NOT an ancestor of
     # HEAD (divergent/unknown), or is >2 commits behind. Exact-equality cried
     # wolf on every clean close-out (the doc-closeout commit is 1 past the step
-    # commit recorded in Updated:). (P06-S02)
+    # commit recorded in Updated:). (P06-S02) `-- .` counts only commits that touch
+    # this project's folder: in a repo of several projects a neighbour's are not ours.
     m = re.search(r"HEAD: ([0-9a-f]{7,})", text)
     if m:
         rec = m.group(1)
@@ -940,7 +1023,7 @@ def check_progress(root: Path):
             anc = subprocess.run(["git", "merge-base", "--is-ancestor", rec, "HEAD"],
                                  cwd=root, capture_output=True, timeout=10)
             if anc.returncode == 0:
-                cnt = subprocess.run(["git", "rev-list", "--count", f"{rec}..HEAD"],
+                cnt = subprocess.run(["git", "rev-list", "--count", f"{rec}..HEAD", "--", "."],
                                      cwd=root, capture_output=True, text=True, timeout=10)
                 behind = int(cnt.stdout.strip()) if cnt.returncode == 0 and cnt.stdout.strip() else 0
                 if behind > 2:
@@ -1200,15 +1283,15 @@ def check_paths(root: Path):
             for n, line in enumerate(read(f).splitlines(), 1):
                 if ABS_PATH_RE.search(line):
                     add("WARN", "paths are repo-relative",
-                        f"{rel}:{n} looks machine-local — use a repo-root-relative"
-                        f" path: {line.strip()[:60]}")
+                        f"{rel}:{n} looks machine-local — use a path relative to"
+                        f" the project folder: {line.strip()[:60]}")
 
 
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default=".", help="project root (default: cwd)")
+    ap.add_argument("--root", default=".", help="project folder (default: cwd)")
     ap.add_argument("--update-hashes", action="store_true",
                     help="record SHA-256 of SESSION_PROMPT.md + LOCKED/COMPLETE plans")
     ap.add_argument("--selftest", action="store_true",

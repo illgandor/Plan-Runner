@@ -34,7 +34,9 @@ by `planning/tools/plan_check.py` — prose rules decay; linted rules hold.
 
 ## STEP 0 — Detect mode
 
-Look at the project root (the repo the user is planning, not this skill):
+Look at the **project folder**: the folder that holds `PROGRESS.md`, or will hold it.
+That is the top of the repo the user is planning (not this skill), or a subfolder when
+one repo holds several projects. Each project has its own complete layout:
 
 | Found | Mode |
 |---|---|
@@ -193,11 +195,14 @@ Follow `references/conversion-rules.md` exactly. The short version:
 
 Generate every file from `references/templates.md` (exact templates there).
 
-**Every path you write is repo-root-relative** — no drive letters, no `~`, no
-home/vault/user folders, no machine names. Write "the repo root", never the
-absolute path of the folder you are sitting in. SESSION_PROMPT.md and LOCKED
-plans are hash-locked, so a machine path in one of them can never be fixed in a
-clone without breaking everyone else's hash.
+**Every path you write is relative to the project folder** — no drive letters, no
+`~`, no home/vault/user folders, no machine names. Write "the project folder", never
+the absolute path of the folder you are sitting in. A path that must leave the folder
+starts with `../` and says so: `../shared/api.js (outside the project folder)`.
+SESSION_PROMPT.md and LOCKED plans are hash-locked, so a machine path in one of them
+can never be fixed in a clone without breaking everyone else's hash.
+
+`<root>` is the project folder:
 
 ```
 <root>/PROGRESS.md          # THE dashboard — bounded, the only status doc
@@ -236,7 +241,7 @@ Mode specifics:
 
 ## STEP 4 — Verify & report
 
-1. Run `python planning/tools/plan_check.py` from the project root — it must
+1. Run `python planning/tools/plan_check.py` from the project folder — it must
    exit 0. Fix failures now; warnings go in the report.
 2. Report: mode run, files written, checker result, total steps + estimated
    sessions, and print the `▶ NEXT STEP` block plus the Dashboard as the

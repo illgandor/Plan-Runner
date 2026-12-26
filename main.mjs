@@ -254,12 +254,39 @@ var require_replay = __commonJS({
   }
 });
 
+// src/project-key.js
+var require_project_key = __commonJS({
+  "src/project-key.js"(exports, module) {
+    "use strict";
+    var { createHash } = __require("crypto");
+    var { execFileSync } = __require("child_process");
+    function projectKey(cwd, { exec = execFileSync } = {}) {
+      let out = "";
+      try {
+        out = String(exec(
+          "git",
+          ["rev-parse", "--show-toplevel", "--show-prefix"],
+          { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 1e4, windowsHide: true }
+        ) || "");
+      } catch {
+      }
+      const [top = "", shown = ""] = out.split(/\r?\n/);
+      const prefix = shown.replace(/\/$/, "");
+      const key = prefix.toLowerCase();
+      const refKey = key && `${key.replace(/[^a-z0-9_-]/g, "-")}-${createHash("sha256").update(key).digest("hex").slice(0, 8)}`;
+      return { top, prefix, key, refKey };
+    }
+    module.exports = { projectKey };
+  }
+});
+
 // src/presence-id.js
 var require_presence_id = __commonJS({
   "src/presence-id.js"(exports, module) {
     "use strict";
     var path = __require("path");
     var { execFileSync } = __require("child_process");
+    var { projectKey } = require_project_key();
     function normalizeRemote(url) {
       let s = String(url || "").trim();
       if (!s) return null;
@@ -282,9 +309,10 @@ var require_presence_id = __commonJS({
         }
       };
       const remote = normalizeRemote(git("remote", "get-url", "origin"));
-      if (remote) return remote;
-      const root = git("rev-parse", "--show-toplevel").trim();
-      return root ? `local/${path.basename(root).toLowerCase()}` : null;
+      const { top, key } = projectKey(cwd, { exec });
+      const own = key ? `#${key}` : "";
+      if (remote) return remote + own;
+      return top ? `local/${path.basename(top).toLowerCase()}${own}` : null;
     }
     function presenceConfig(settings = {}) {
       const url = String(settings.url || "").trim().replace(/\/+$/, "");
@@ -304,7 +332,8 @@ var require_claims = __commonJS({
     var EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     var CLAIM_TIMEOUT_MS = 2e4;
     var REJECTED = /!\s*\[(?:remote\s+)?rejected\]/i;
-    var claimRef = (step) => `refs/claims/${String(step || "").trim()}`;
+    var LEASE_LOST = /!\s*\[rejected\]/i;
+    var claimRef = (step, refKey) => `refs/${refKey ? `claims-in/${refKey}` : "claims"}/${String(step || "").trim()}`;
     function execAsync(bin, args, { input, ...opts } = {}) {
       return new Promise((resolve2, reject) => {
         const child = execFile(bin, args, opts, (err, stdout, stderr) => err ? reject(Object.assign(err, { stdout, stderr })) : resolve2(stdout));
@@ -326,8 +355,8 @@ var require_claims = __commonJS({
       }) || "");
     }
     var output = (e) => `${e && e.stderr || ""}${e && e.stdout || ""}` || String(e && e.message || e);
-    async function cas(cwd, { step, driver, host, ts: ts2, breaker, reason } = {}, lease = "", { exec = execAsync, timeout = CLAIM_TIMEOUT_MS, now = () => (/* @__PURE__ */ new Date()).toISOString() } = {}) {
-      const ref = claimRef(step);
+    async function cas(cwd, { step, refKey, driver, host, ts: ts2, breaker, reason } = {}, lease = "", { exec = execAsync, timeout = CLAIM_TIMEOUT_MS, now = () => (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+      const ref = claimRef(step, refKey);
       const git = gitIn(cwd, exec, timeout);
       const payload = `claim ${step}
 driver: ${driver || ""}
@@ -352,26 +381,27 @@ reason: ${reason}
     }
     var take = (cwd, payload, opts) => cas(cwd, payload, "", opts);
     var reclaim = (cwd, payload, sha, opts) => cas(cwd, payload, String(sha || ""), opts);
-    async function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
+    async function breakClaim(cwd, { step, refKey, driver, host, reason } = {}, sha, opts) {
       const why = String(reason || "").trim();
       const who = String(driver || "").trim();
       if (!why || !who) {
         return {
           verdict: "refused",
-          ref: claimRef(step),
+          ref: claimRef(step, refKey),
           sha: null,
           detail: `A break needs ${who ? "a reason" : "an identity and a reason"} \u2014 an unattributed force-update is a silent steal (\xA74.4).`
         };
       }
-      return cas(cwd, { step, driver: who, host, breaker: who, reason: why }, String(sha || ""), opts);
+      return cas(cwd, { step, refKey, driver: who, host, breaker: who, reason: why }, String(sha || ""), opts);
     }
-    async function release(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
-      const ref = claimRef(step);
+    async function release(cwd, step, sha, { refKey, exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+      const ref = claimRef(step, refKey);
       try {
-        await gitIn(cwd, exec, timeout)(["push", "origin", `:${ref}`]);
+        await gitIn(cwd, exec, timeout)(["push", `--force-with-lease=${ref}:${sha || ""}`, "origin", `:${ref}`]);
         return { released: true, ref, detail: "" };
       } catch (e) {
-        return { released: false, ref, detail: output(e) };
+        const detail = output(e);
+        return { released: false, ...LEASE_LOST.test(detail) && { lost: true }, ref, detail };
       }
     }
     function parsePayload(body) {
@@ -381,14 +411,14 @@ reason: ${reason}
       };
       return { driver: field("driver"), host: field("host"), ts: field("ts") };
     }
-    async function holder(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
-      const ref = claimRef(step);
+    async function holder(cwd, step, { refKey, exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+      const ref = claimRef(step, refKey);
       const git = gitIn(cwd, exec, timeout);
       let sha = "";
       try {
         sha = ((await git(["ls-remote", "origin", ref])).split(/\s/)[0] || "").trim();
       } catch {
-        return null;
+        return { unreachable: true, step, ref };
       }
       if (!sha) return null;
       let body = "";
@@ -399,7 +429,11 @@ reason: ${reason}
       }
       return { step, ref, sha, ...parsePayload(body) };
     }
-    module.exports = { take, reclaim, breakClaim, release, holder, claimRef, EMPTY_TREE, CLAIM_TIMEOUT_MS };
+    function nothingToBreak(step, h) {
+      if (!h) return `No claim on ${step} \u2014 nothing to break.`;
+      return h.unreachable ? `Could not reach the remote to read the claim on ${step} \u2014 nothing was broken.` : null;
+    }
+    module.exports = { take, reclaim, breakClaim, release, holder, nothingToBreak, claimRef, EMPTY_TREE, CLAIM_TIMEOUT_MS };
   }
 });
 
@@ -502,9 +536,9 @@ var require_constants = __commonJS({
       // Railway MCP auto-allowed so deploy/provision steps run hands-off. Stripe stays gated.
       "mcp__railway"
     ];
-    var POINTER_RE = /NEXT:\s*(.+)/;
+    var POINTER_RE = /NEXT:[ \t]*(.*)/;
     var LANE_POINTER_RE = /^NEXT\[[^\]]+\]:/m;
-    var lanePointerRe = (lane) => new RegExp("^NEXT\\[" + lane.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]:\\s*(.+)", "m");
+    var lanePointerRe = (lane) => new RegExp("^NEXT\\[" + lane.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]:[ \\t]*(.*)", "m");
     var ALLOWED_MODES = ["auto", "acceptEdits", "plan", "manual"];
     var DEFAULT_MODE = "auto";
     module.exports = { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT, ALLOWED_TOOLS, POINTER_RE, LANE_POINTER_RE, lanePointerRe, ALLOWED_MODES, DEFAULT_MODE };
@@ -572,6 +606,7 @@ var require_presence = __commonJS({
     var { execFileSync } = __require("child_process");
     var { projectId, presenceConfig } = require_presence_id();
     var { claimRef, CLAIM_TIMEOUT_MS } = require_claims();
+    var { projectKey } = require_project_key();
     var { leadingStepId } = require_adaptive();
     var { readPointer } = require_progress();
     var TIMEOUT_MS = 5e3;
@@ -682,7 +717,7 @@ var require_presence = __commonJS({
     }
     function claimFree(cwd, step, { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS } = {}) {
       try {
-        return !String(exec("git", ["ls-remote", "origin", claimRef(step)], {
+        return !String(exec("git", ["ls-remote", "origin", claimRef(step, projectKey(cwd, { exec }).refKey)], {
           cwd,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
@@ -783,6 +818,280 @@ var require_presence = __commonJS({
       STATES,
       PLAN_MAX
     };
+  }
+});
+
+// src/lanes.js
+var require_lanes = __commonJS({
+  "src/lanes.js"(exports, module) {
+    var fs2 = __require("fs");
+    var { execFile } = __require("child_process");
+    var { promisify } = __require("util");
+    var { progressPath } = require_progress();
+    var { lanePointerRe } = require_constants();
+    var { projectKey } = require_project_key();
+    var GIT_TIMEOUT_MS = 1e4;
+    function laneNames(text) {
+      return [...new Set([...String(text).matchAll(/^NEXT\[([^\]]+)\]:/gm)].map((m) => m[1].trim()))];
+    }
+    function activePlan(text) {
+      const m = String(text).match(/^\|\s*PLAN-(\d+)\s*\|[^\n]*ACTIVE[^\n]*?\|\s*(\d+)\s*\/\s*(\d+)/m);
+      return m ? { nn: m[1], total: +m[3] } : null;
+    }
+    function doneSteps(text, nn2) {
+      const out = /* @__PURE__ */ new Set();
+      for (const m of String(text).matchAll(/^\|\s*(P(\d+)-S\w+)\s*\|([^\n]*)$/gm)) {
+        if (+m[2] === +nn2 && m[3].split("|").some((c) => /^(👤)?✅$/.test(c.trim()))) out.add(m[1]);
+      }
+      return out;
+    }
+    function gitIn(dir, { bin = "git", exec = promisify(execFile), timeout = GIT_TIMEOUT_MS } = {}) {
+      return async (args) => {
+        try {
+          return (await exec(bin, args, {
+            cwd: dir,
+            timeout,
+            windowsHide: true,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+          })).stdout;
+        } catch (e) {
+          throw Object.assign(new Error("git failed"), { skip: typeof (e && e.code) === "number" && !e.killed });
+        }
+      };
+    }
+    async function trunkRef(dir) {
+      try {
+        return (await gitIn(dir)(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).trim() || "origin/main";
+      } catch {
+        return "origin/main";
+      }
+    }
+    async function showProgress(git, ref, prefix = "") {
+      try {
+        return await git(["show", `${ref}:${prefix && prefix + "/"}PROGRESS.md`]);
+      } catch (e) {
+        if (e && e.skip) return null;
+        throw e;
+      }
+    }
+    async function readLane(git, lane, nn2, hereDone) {
+      const l7 = lane.toLowerCase();
+      const rec = { lane, state: "no-branch", ref: null, updatedAt: null, next: null, doneThere: [] };
+      try {
+        const listed = (await git([
+          "for-each-ref",
+          "--sort=-committerdate",
+          "--format=%(refname:short)%09%(committerdate:unix)",
+          `refs/remotes/origin/${l7}`
+        ])).split(/\r?\n/).filter(Boolean).map((row) => {
+          const [ref, t] = row.split("	");
+          return { ref, updatedAt: +t * 1e3 };
+        });
+        const exact = listed.find((r) => r.ref === `origin/${l7}/PLAN-${nn2}`);
+        const candidates = exact ? [exact] : listed;
+        for (const c of candidates) {
+          const text = await showProgress(git, c.ref);
+          if (text == null) continue;
+          const pointer = text.match(lanePointerRe(lane));
+          const plan = activePlan(text);
+          if (!exact && (!pointer || !plan || +plan.nn !== +nn2)) continue;
+          const there = doneSteps(text, nn2);
+          return Object.assign(rec, {
+            state: "found",
+            ref: c.ref,
+            updatedAt: c.updatedAt,
+            next: pointer ? pointer[1].trim() : null,
+            doneThere: [...there].filter((id2) => !hereDone.has(id2)),
+            _done: there
+          });
+        }
+        return rec;
+      } catch {
+        return Object.assign(rec, { state: "unreadable" });
+      }
+    }
+    async function readTrunkLanes(git, dir, prefix, others, nn2, hereDone) {
+      const ref = await trunkRef(dir);
+      try {
+        const text = await showProgress(git, ref, prefix);
+        if (text == null) throw new Error("not on the trunk");
+        const updatedAt = +await git(["log", "-1", "--format=%ct", ref, "--", "PROGRESS.md"]) * 1e3;
+        const there = doneSteps(text, nn2);
+        return others.map((lane) => {
+          const pointer = text.match(lanePointerRe(lane));
+          return {
+            lane,
+            state: "found",
+            ref,
+            updatedAt,
+            next: pointer ? pointer[1].trim() : null,
+            doneThere: [...there].filter((id2) => !hereDone.has(id2)),
+            _done: there
+          };
+        });
+      } catch {
+        return others.map((lane) => ({ lane, state: "unreadable", ref: null, updatedAt: null, next: null, doneThere: [] }));
+      }
+    }
+    function otherLanes(text, ownLane) {
+      const mine = String(ownLane || "").trim().toLowerCase();
+      return laneNames(text).filter((n) => n.toLowerCase() !== mine);
+    }
+    async function readLanes(dir, ownLane, opts) {
+      let text;
+      try {
+        text = fs2.readFileSync(progressPath(dir), "utf8");
+      } catch {
+        return { lanes: [], combined: null };
+      }
+      const others = otherLanes(text, ownLane);
+      if (!others.length) return { lanes: [], combined: null };
+      const plan = activePlan(text);
+      if (!plan) return { lanes: others.map((lane) => ({
+        lane,
+        state: "no-branch",
+        ref: null,
+        updatedAt: null,
+        next: null,
+        doneThere: []
+      })), combined: null };
+      const git = gitIn(dir, opts);
+      const hereDone = doneSteps(text, plan.nn);
+      const { prefix } = projectKey(dir);
+      const lanes = prefix ? await readTrunkLanes(git, dir, prefix, others, plan.nn, hereDone) : await Promise.all(others.map((lane) => readLane(git, lane, plan.nn, hereDone)));
+      const all = new Set(hereDone);
+      for (const r of lanes) {
+        for (const id2 of r._done || []) all.add(id2);
+        delete r._done;
+      }
+      return { lanes, combined: { plan: `PLAN-${plan.nn}`, done: all.size, total: plan.total } };
+    }
+    async function stepDoneElsewhere(dir, ownLane, step) {
+      const nn2 = (/^P(\d+)-S/.exec(step) || [])[1];
+      if (!nn2) return false;
+      const git = gitIn(dir);
+      const { prefix } = projectKey(dir);
+      const trunk = await showProgress(git, await trunkRef(dir), prefix).catch(() => null);
+      if (trunk && doneSteps(trunk, nn2).has(step)) return true;
+      if (prefix) return false;
+      let text;
+      try {
+        text = fs2.readFileSync(progressPath(dir), "utf8");
+      } catch {
+        return false;
+      }
+      const lanes = await Promise.all(otherLanes(text, ownLane).map((l7) => readLane(git, l7, nn2, /* @__PURE__ */ new Set())));
+      return lanes.some((r) => r.doneThere.includes(step));
+    }
+    var LANE_REFRESH_MS = 10 * 60 * 1e3;
+    function ago(ts2, now) {
+      const m = Math.max(0, Math.round((now - ts2) / 6e4));
+      if (m < 1) return "just now";
+      if (m < 60) return m + "m ago";
+      if (m < 48 * 60) return Math.round(m / 60) + "h ago";
+      return Math.round(m / 1440) + "d ago";
+    }
+    function laneView({ lanes, combined }, now = Date.now()) {
+      const lines = lanes.map((r) => {
+        if (r.state !== "found") {
+          const text = `${r.lane} \xB7 ${r.state === "unreadable" ? "couldn't read" : "no branch found"}`;
+          return { text, dim: true, pre: text, steps: null, post: "" };
+        }
+        const n = r.doneThere.length;
+        const pre = `${r.lane} \xB7 NEXT ${r.next || "(none)"} \xB7 `;
+        const steps = { text: `${n} step${n === 1 ? "" : "s"} done your board doesn't show`, ids: r.doneThere };
+        const post = ` \xB7 updated ${ago(r.updatedAt, now)} (${r.ref})`;
+        return { text: pre + steps.text + post, dim: false, pre, steps, post };
+      });
+      return { lines, combined: combined ? `${combined.plan}: ${combined.done}/${combined.total} across all lanes` : null };
+    }
+    function laneRefresher(post, read = readLanes) {
+      const live = /* @__PURE__ */ new Map();
+      return (dir, ownLane) => {
+        if (!live.has(dir)) live.set(dir, (async () => {
+          try {
+            const r = await read(dir, ownLane);
+            if (!r.lanes.length) return null;
+            const v7 = laneView(r);
+            post({ kind: "lanes", ...v7 });
+            return v7.combined;
+          } catch {
+          }
+        })().finally(() => live.delete(dir)));
+        return live.get(dir);
+      };
+    }
+    function planText(frac, combined) {
+      if (combined) return ` \xB7 ${combined}`;
+      return frac ? ` \xB7 ${frac.done}/${frac.total}` : "";
+    }
+    module.exports = {
+      readLanes,
+      stepDoneElsewhere,
+      trunkRef,
+      gitIn,
+      laneNames,
+      activePlan,
+      doneSteps,
+      laneView,
+      laneRefresher,
+      planText,
+      GIT_TIMEOUT_MS,
+      LANE_REFRESH_MS
+    };
+  }
+});
+
+// src/rejections.js
+var require_rejections = __commonJS({
+  "src/rejections.js"(exports, module) {
+    var logRejection = (site) => (e) => console.error(`plan-runner: ${site} rejected:`, e);
+    module.exports = { logRejection };
+  }
+});
+
+// src/wait-watch.js
+var require_wait_watch = __commonJS({
+  "src/wait-watch.js"(exports, module) {
+    var { stepDoneElsewhere, gitIn } = require_lanes();
+    var { logRejection } = require_rejections();
+    var WAIT_EVERY_MS = 3e5;
+    var FETCH_TIMEOUT_MS = 2e4;
+    var quietFetch = (cwd) => gitIn(cwd, { timeout: FETCH_TIMEOUT_MS })(["fetch", "--quiet"]).catch(() => {
+    });
+    function startWaitWatch({
+      cwd,
+      lane,
+      step,
+      onOver,
+      everyMs = WAIT_EVERY_MS,
+      fetch: fetch2 = quietFetch,
+      isDone = stepDoneElsewhere,
+      setTimer = setTimeout,
+      clearTimer = clearTimeout
+    }) {
+      let live = true, timer = null;
+      const round = async () => {
+        try {
+          await fetch2(cwd);
+          if (!live || !await isDone(cwd, lane, step) || !live) return;
+          live = false;
+          onOver(step);
+        } finally {
+          if (live) timer = setTimer(tick, everyMs);
+        }
+      };
+      const tick = () => {
+        round().catch(logRejection("wait-watch.round"));
+      };
+      tick();
+      return { stop() {
+        live = false;
+        clearTimer(timer);
+      } };
+    }
+    var waitOverText = (step, lane) => `${step} is done \u2014 ${String(lane || "").trim() || "this project"} can start`;
+    module.exports = { startWaitWatch, waitOverText, WAIT_EVERY_MS };
   }
 });
 
@@ -1000,14 +1309,6 @@ var require_kill = __commonJS({
       }
     }
     module.exports = { killTree, killChild, setSpawn };
-  }
-});
-
-// src/rejections.js
-var require_rejections = __commonJS({
-  "src/rejections.js"(exports, module) {
-    var logRejection = (site) => (e) => console.error(`plan-runner: ${site} rejected:`, e);
-    module.exports = { logRejection };
   }
 });
 
@@ -27083,21 +27384,24 @@ var require_runner = __commonJS({
     var os2 = __require("os");
     var path = __require("path");
     var claims = require_claims();
+    var { projectKey } = require_project_key();
     var { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT } = require_constants();
     var { readPointer, isLaned, rosterDrivers, progressPath } = require_progress();
+    var { laneNames, trunkRef } = require_lanes();
     var session2 = require_session();
     var engine = require_engine();
     var adaptive = require_adaptive();
     var { logRejection } = require_rejections();
     var execFileP = promisify(execFile);
-    async function gitState(cwd, { fetch: fetch2 = true, laned = false } = {}) {
+    async function gitState(cwd, { fetch: fetch2 = true, laned = false, key = "", stepEnd = false } = {}) {
       const git = async (args, opts) => (await execFileP(
         "git",
         args,
         { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...opts }
       )).stdout.trim();
+      const own = key ? ["--", "."] : [];
       try {
-        const clean = await git(["status", "--porcelain"]) === "";
+        const clean = await git(["status", "--porcelain", ...own]) === "";
         if (fetch2) {
           try {
             await git(
@@ -27109,7 +27413,7 @@ var require_runner = __commonJS({
         }
         let pushed = true, behind = false, upstream = true;
         try {
-          pushed = await git(["rev-list", "--count", "@{u}..HEAD"]) === "0";
+          pushed = await git(["rev-list", "--count", "@{u}..HEAD", ...stepEnd ? own : []]) === "0";
           behind = await git(["rev-list", "--count", "HEAD..@{u}"]) !== "0";
         } catch {
           pushed = true;
@@ -27117,17 +27421,36 @@ var require_runner = __commonJS({
           upstream = false;
         }
         if (!laned) return { clean, pushed, behind };
-        let behindMain = 0;
+        const trunk = await trunkRef(cwd);
+        let behindTrunk = 0;
         try {
-          behindMain = Number(await git(["rev-list", "--count", "HEAD..origin/main"])) || 0;
+          behindTrunk = Number(await git(["rev-list", "--count", `HEAD..${trunk}`])) || 0;
         } catch {
         }
-        return { clean, pushed, behind, upstream, branch: await git(["rev-parse", "--abbrev-ref", "HEAD"]), behindMain };
+        return { clean, pushed, behind, upstream, branch: await git(["rev-parse", "--abbrev-ref", "HEAD"]), trunk, behindTrunk };
       } catch {
-        return laned ? { clean: true, pushed: true, behind: false, upstream: true, branch: "", behindMain: 0 } : { clean: true, pushed: true, behind: false };
+        return laned ? { clean: true, pushed: true, behind: false, upstream: true, branch: "", trunk: "origin/main", behindTrunk: 0 } : { clean: true, pushed: true, behind: false };
       }
     }
     var FETCH_TIMEOUT_MS = 2e4;
+    async function pullFfOnly(cwd) {
+      const git = async (...args) => (await execFileP("git", args, {
+        cwd,
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: FETCH_TIMEOUT_MS,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+      })).stdout.trim();
+      try {
+        const before = await git("rev-parse", "HEAD");
+        await git("pull", "--ff-only");
+        return { pulled: Number(await git("rev-list", "--count", `${before}..HEAD`)) };
+      } catch (e) {
+        if (e.killed) return { error: `git took longer than ${FETCH_TIMEOUT_MS / 1e3} s` };
+        const lines = String(e.stderr || e.message).trim().split(/\r?\n/);
+        return { error: lines.filter((l7) => /^(fatal|error):/.test(l7)).pop() || lines.pop() };
+      }
+    }
     function planRunnerDir(cwd) {
       const dir = path.join(cwd, ".plan-runner");
       fs2.mkdirSync(dir, { recursive: true });
@@ -27257,7 +27580,7 @@ var require_runner = __commonJS({
     }
     var HOLD_CHUNK_MS = 24 * 60 * 60 * 1e3;
     function splitNotBefore(pointer) {
-      const m = /\s+·\s+not before\s+(.*)$/i.exec(pointer || "");
+      const m = /(?:^|\s+)·\s+not before\s+(.*)$/i.exec(pointer || "");
       if (!m) return { pointer, at: null, raw: null };
       const raw = m[1].trim();
       const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(raw) ? raw.slice(0, -1) + ":00.000Z" : "";
@@ -27306,6 +27629,7 @@ var require_runner = __commonJS({
         this._planSession = false;
         this._advancedPlan = false;
         this.gitCheck = gitState;
+        this.gitPull = pullFfOnly;
         this.claims = claims;
         this._claim = null;
         this.now = () => Date.now();
@@ -27342,7 +27666,8 @@ var require_runner = __commonJS({
         this.stopRequested = false;
         this.stepsRun = 0;
         this._startedAtMs = this.now();
-        this._mainWarned = false;
+        this._trunkWarned = false;
+        this._unclaimedWarned = false;
         this._runNext();
       }
       // Graceful stop (D-022): finish the current step, THEN halt at the boundary — restores the
@@ -27389,7 +27714,7 @@ var require_runner = __commonJS({
         this._provider.stop(this.id);
         this._finish(state, detail);
       }
-      _finish(state, detail) {
+      _finish(state, detail, extra) {
         this._gen++;
         clearTimeout(this._finalizeTimer);
         clearTimeout(this._retryTimer);
@@ -27410,7 +27735,7 @@ var require_runner = __commonJS({
         this._adaptive = null;
         this._ownerHold = null;
         this.emit("status", { state, detail });
-        this.emit("done", { state, detail, startedAtMs: this._startedAtMs });
+        this.emit("done", { state, detail, startedAtMs: this._startedAtMs, ...extra });
       }
       // The usage gate now speaks for whichever engine the poller is reading (P16-S08): the gate used
       // to be skipped outright on Codex because no Codex source existed, and a Codex run would happily
@@ -27495,6 +27820,12 @@ var require_runner = __commonJS({
       _advance(stepId, gen) {
         return this._advanceAsync(stepId, gen).catch(logRejection("runner._advance"));
       }
+      // The git check, told which project this is. A project at its repo's top has no key and makes the call it
+      // always made (D-169). A key that cannot be read counts as none: the whole repo is asked about, never less.
+      _checkGit(...opts) {
+        const { key } = projectKey(this.project.path);
+        return this.gitCheck(this.project.path, ...key ? [{ ...opts[0], key }] : opts);
+      }
       // Async since P30-S04 (git and claims are network calls). `gen` is the stale-callback guard every
       // other async edge uses: a stop/abort during an await bumps it in _finish, so the loop that resumes
       // after the await must not start anything.
@@ -27507,26 +27838,43 @@ var require_runner = __commonJS({
           return this._finish("idle", `Reached max steps per run (${max}) \u2014 restart to continue`);
         if (stopTimeReached(this._startedAtMs, this.now(), this.project.stopAtTime))
           return this._finish("idle", `Reached stop-at time (${this.project.stopAtTime}) \u2014 restart to continue`);
-        const laned = isLaned(this.project.path);
-        const fresh = await (laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path));
+        let laned = isLaned(this.project.path);
+        let fresh = await (laned ? this._checkGit({ laned: true }) : this._checkGit());
         if (gen !== this._gen) return;
+        let pullError = "";
+        if (fresh.behind && fresh.pushed && fresh.clean) {
+          const pull = await this.gitPull(this.project.path);
+          if (gen !== this._gen) return;
+          if (pull.error) pullError = ` (git: ${pull.error})`;
+          else {
+            this.emit("notice", { text: `Pulled ${pull.pulled} commit${pull.pulled === 1 ? "" : "s"}` });
+            laned = isLaned(this.project.path);
+            fresh = await this._checkGit(laned ? { laned: true, fetch: false } : { fetch: false });
+            if (gen !== this._gen) return;
+          }
+        }
         if (fresh.behind) {
-          return this._finish("idle", "Behind the remote \u2014 someone else pushed work this clone does not have. " + (fresh.pushed ? "Run `git pull --ff-only`, then Start again." : "This branch has also diverged (it has local commits that are not pushed), so `git pull --ff-only` cannot succeed \u2014 rebase or merge them yourself, then Start again."));
+          return this._finish("idle", "Behind the remote \u2014 someone else pushed work this clone does not have. " + (fresh.pushed ? fresh.clean ? `Run \`git pull --ff-only\`, then Start again.${pullError}` : "This clone also has uncommitted changes, so it was not pulled \u2014 commit or discard your changes, then Start again." : "This branch has also diverged (it has local commits that are not pushed), so `git pull --ff-only` cannot succeed \u2014 rebase or merge them yourself, then Start again."));
         }
         if (laned && fresh.upstream === false)
           return this._finish("idle", `This branch has no upstream, so the other driver can't see its work \u2014 run \`git push -u origin ${fresh.branch || "<branch>"}\`, then Start again.`);
-        if (laned && fresh.behindMain > 0 && !this._mainWarned) {
-          this._mainWarned = true;
-          this.emit("status", { state: "running", detail: `main has ${fresh.behindMain} commit${fresh.behindMain === 1 ? "" : "s"} this branch doesn't \u2014 pull main if the plan or contracts changed` });
+        if (laned && fresh.behindTrunk > 0 && !this._trunkWarned) {
+          this._trunkWarned = true;
+          const trunk = fresh.trunk.replace(/^origin\//, "");
+          this.emit("notice", { text: `\u26A0 ${trunk} has ${fresh.behindTrunk} commit${fresh.behindTrunk === 1 ? "" : "s"} this branch doesn't \u2014 pull ${trunk} if the plan or contracts changed.` });
         }
         const held = splitNotBefore(readPointer(this.project.path, this.project.lane));
         const next = held.pointer;
-        if (!next && !this.project.lane && isLaned(this.project.path))
+        const lane = String(this.project.lane || "").trim();
+        if (!next && !lane && isLaned(this.project.path))
           return this._finish("error", "This project uses lane-qualified pointers (NEXT[<lane>]:), so it has more than one driver \u2014 set planRunner.presenceName to your lane name, then Start again.");
+        if (next === "") return this._finish("error", `NEXT is empty in PROGRESS.md${lane && isLaned(this.project.path) ? ` for lane ${lane}` : ""} \u2014 write the step it should name, then Start again.`);
+        if (next === null && lane && isLaned(this.project.path)) return this._finish("error", this._wrongLane(lane));
         if (!next) return this._finish("error", "No NEXT pointer / PROGRESS.md \u2014 not a master-plan project");
         if (/^none/i.test(next)) return this._finish("done", `Project complete (${next})`);
-        const wait = /^WAIT\s+(\S+)/i.exec(next);
-        if (wait) return this._finish("idle", `Waiting on ${wait[1]}` + (this.project.lane ? ` (lane ${this.project.lane})` : "") + " \u2014 no runnable step for this lane yet.");
+        const wait = /^WAIT(?:ING)?\b/i.test(next);
+        const waitsOn = adaptive.leadingStepId((/^WAIT\s+(.*)/i.exec(next) || [])[1]);
+        if (wait) return this._finish("idle", (waitsOn ? `Waiting on ${waitsOn}` : "Waiting, no step named") + (this.project.lane ? ` (lane ${this.project.lane})` : "") + (waitsOn ? " \u2014 no runnable step for this lane yet." : ` \u2014 the pointer reads "${next}"; write it as WAIT <step-id>.`), waitsOn && { waitsOn });
         if (/^PLAN COMPLETE/i.test(next)) {
           this._adaptive = null;
           if (this._advancedPlan) return this._finish("done", `Plan complete (${next})`);
@@ -27560,13 +27908,22 @@ var require_runner = __commonJS({
         const claim = await this._takeClaim(next);
         if (gen !== this._gen) return;
         if (claim && claim.verdict === "held") return this._finish("idle", claimRefusal(claim.step, claim.holder));
-        if (claim && claim.verdict === "unreachable")
-          this.emit("status", {
-            state: "running",
-            step: next,
-            detail: `Could not reach the remote to claim ${claim.step} \u2014 running unclaimed.`
-          });
+        if (claim && claim.verdict === "unreachable" && !this._unclaimedWarned) {
+          this._unclaimedWarned = true;
+          this.emit("notice", { text: `\u26A0 Could not reach the remote to claim ${claim.step} \u2014 running unclaimed. Later steps in this run may be unclaimed too; this is said once.` });
+        }
         return this._runStep(next);
+      }
+      // A lane the file does not hold (P33-S02): name both sides, so a letter-case slip shows. The match
+      // itself stays exact — a near miss is never run.
+      _wrongLane(lane) {
+        let names = [];
+        try {
+          names = laneNames(fs2.readFileSync(progressPath(this.project.path), "utf8"));
+        } catch {
+        }
+        const near = names.find((n) => n.toLowerCase() === lane.toLowerCase());
+        return `PROGRESS.md has no pointer for lane "${lane}" \u2014 its lanes are ${names.join(", ") || "unreadable"}. ` + (near ? `Letter case counts: set planRunner.presenceName to "${near}"` : "Set planRunner.presenceName to one of them") + ", then Start again.";
       }
       // Claims (P18-S02, §Claims; scoped by P28-S01, §Claim scope, D-125). The roster line is the
       // switch, not the lane: fewer than two drivers named = nobody to collide with, so a solo run pays
@@ -27576,17 +27933,22 @@ var require_runner = __commonJS({
         this._claim = null;
         const stepId = adaptive.leadingStepId(pointer);
         if (!stepId || !this.project.lane || !this._shared()) return null;
-        const me2 = { step: stepId, driver: this.project.lane, host: os2.hostname() };
+        const { refKey } = projectKey(this.project.path);
+        const me2 = { step: stepId, refKey, driver: this.project.lane, host: os2.hostname() };
+        const holder = async () => {
+          const h = await this.claims.holder(this.project.path, stepId, { refKey });
+          return h && h.unreachable ? null : h;
+        };
         let res = await this.claims.take(this.project.path, me2);
         if (res.verdict === "held") {
-          let h = await this.claims.holder(this.project.path, stepId);
+          let h = await holder();
           if (h && h.driver === me2.driver && h.host === me2.host) {
             res = await this.claims.reclaim(this.project.path, me2, h.sha);
-            h = res.verdict === "held" ? await this.claims.holder(this.project.path, stepId) : null;
+            h = res.verdict === "held" ? await holder() : null;
           }
           res = { ...res, holder: h };
         }
-        this._claim = { step: stepId, ...res };
+        this._claim = { step: stepId, refKey, ...res };
         return this._claim;
       }
       // Give it back ONLY from _advance, past the handoff guard, and only when this run is what took
@@ -27594,12 +27956,21 @@ var require_runner = __commonJS({
       // may do. Never on abort/stop/_finish either — an aborted step leaves uncommitted local work, and
       // releasing would invite the other driver onto a step whose predecessor's edits are on a dead
       // laptop. Self-reclaim is the recovery path and needs no help.
+      // Leased on the sha this run took (P33-S01): a claim broken or reclaimed meanwhile is left alone, and
+      // said so — unless a Stop landed during the push, whose status must stand.
       async _releaseClaim(pointer) {
         const c = this._claim;
         const stepId = adaptive.leadingStepId(pointer);
         this._claim = null;
         if (!c || c.verdict !== "taken" || c.step !== stepId) return;
-        await this.claims.release(this.project.path, stepId);
+        const gen = this._gen;
+        const res = await this.claims.release(this.project.path, stepId, c.sha, { refKey: c.refKey });
+        if (res && res.lost && gen === this._gen)
+          this.emit("status", {
+            state: "running",
+            step: stepId,
+            detail: `The claim on ${stepId} changed hands during this run and was left alone.`
+          });
       }
       // Does the board's roster line name two or more drivers? Unreadable reads as solo.
       _shared() {
@@ -27991,7 +28362,7 @@ ${this._lastText}`);
       async _advanceAsync(stepId, gen) {
         if (gen !== this._gen) return;
         this.finalizing = false;
-        const g = await this.gitCheck(this.project.path, { fetch: false });
+        const g = await this._checkGit({ fetch: false, stepEnd: true });
         if (gen !== this._gen) return;
         if (!g.clean || !g.pushed) {
           this.needsYou = true;
@@ -28114,6 +28485,8 @@ ${this._lastText}`);
       MAX_RETRIES,
       RESUME_PROMPT,
       gitState,
+      trunkRef,
+      pullFfOnly,
       stopTimeReached,
       splitNotBefore,
       appendLedger,
@@ -28135,6 +28508,7 @@ var require_projects = __commonJS({
     var { guard: guard2 } = require_guard();
     var { createReplay } = require_replay();
     var { runState, claimStep } = require_presence();
+    var { waitOverText } = require_wait_watch();
     var { DEFAULTS } = require_settings();
     var RUNNER_EVENTS = {
       status: (s) => ({ kind: "status", ...s }),
@@ -28142,7 +28516,9 @@ var require_projects = __commonJS({
       "step-done": (d) => ({ kind: "step-done", ...d }),
       done: (d) => ({ kind: "done", ...d }),
       paused: (d) => ({ kind: "paused", reason: d.reason }),
-      resumed: () => ({ kind: "resumed" })
+      resumed: () => ({ kind: "resumed" }),
+      notice: (n) => ({ kind: "info", text: n.text })
+      // §Kept warning: a chat row, not the status line
     };
     var REQUESTS = /* @__PURE__ */ new Set(["session:permission-request", "session:dialog-request"]);
     function createProjects2({
@@ -28165,6 +28541,7 @@ var require_projects = __commonJS({
         onHandoff,
         settings: { url: settings.get("presenceUrl"), token: settings.token(), name: settings.get("presenceName") }
       }),
+      startWaitWatch = require_wait_watch().startWaitWatch,
       notify = null,
       // notify.js (S17): every project's OS notifications
       onStatus = () => {
@@ -28186,6 +28563,7 @@ var require_projects = __commonJS({
             name: path.basename(p),
             runner: null,
             presence: null,
+            waitWatch: null,
             step: null,
             status: null,
             replay: createReplay({ seed: pendingFor(p) }),
@@ -28294,6 +28672,21 @@ var require_projects = __commonJS({
         visible = !!v7;
         for (const rec of records.values()) syncPresence(rec);
       }
+      function stopWaitWatch(p) {
+        const rec = records.get(p);
+        if (rec) {
+          rec.waitWatch?.stop();
+          rec.waitWatch = null;
+        }
+      }
+      function watchWait(rec, step) {
+        const { lane } = rec.runner.project;
+        rec.waitWatch = startWaitWatch({ cwd: rec.path, lane, step, onOver: guard2(() => {
+          const text = waitOverText(step, lane);
+          postFor(rec.path, { kind: "info", text });
+          notify?.say(rec, "wait-over:" + step, `Plan Runner: ${text}`);
+        }, "waitWatch.onOver", log) });
+      }
       function runnerFor(p) {
         const rec = record(p);
         if (rec.runner) {
@@ -28307,11 +28700,14 @@ var require_projects = __commonJS({
           rec.runner.on(ev, guard2((d) => postFor(p, toItem(d || {})), `runner.${ev}`, log));
         rec.runner.on("status", guard2((s) => {
           if (s && s.step) rec.step = s.step;
+          if (s && (s.state === "running" || s.state === "finalizing")) rec.presence?.setRefused(null);
           syncPresence(rec);
         }, "presence.status", log));
         rec.runner.on("done", guard2(() => {
           rec.step = null;
           syncPresence(rec);
+          const c = rec.runner._claim;
+          if (c && c.verdict === "held") rec.presence?.setRefused(c.step);
         }, "presence.done", log));
         rec.runner.on("paused", guard2(() => syncPresence(rec), "presence.paused", log));
         const on2 = (ev, fn) => rec.runner.on(ev, guard2(fn, `status.${ev}`, log));
@@ -28334,6 +28730,10 @@ var require_projects = __commonJS({
           rec.status = { state: d.state, detail: d.detail };
           changed();
         });
+        on2("done", (d) => {
+          stopWaitWatch(p);
+          if (d.waitsOn) watchWait(rec, d.waitsOn);
+        });
         if (notify) notify.wire(rec, rec.runner, on2);
         return rec.runner;
       }
@@ -28351,18 +28751,23 @@ var require_projects = __commonJS({
         } else if (!v7) {
           rec.presence?.stop();
           rec.presence = null;
+          stopWaitWatch(p);
           rec.runner?.abort();
         }
         postFor(p, { kind: "enabled", value: rec.state.enabled });
         changed();
       }
       function freeze() {
-        for (const rec of records.values()) rec.runner?.removeAllListeners();
+        for (const rec of records.values()) {
+          stopWaitWatch(rec.path);
+          rec.runner?.removeAllListeners();
+        }
       }
       function applySetting(key) {
         if (key === "finalizeQuietSeconds" || key === "stallNotifySeconds") {
           for (const rec of records.values()) if (rec.runner) timing(rec.runner);
         }
+        if (key === "presenceName") for (const p of records.keys()) stopWaitWatch(p);
         if (["presenceUrl", "presenceToken", "presenceName"].includes(key))
           for (const rec of records.values()) {
             if (!rec.presence) continue;
@@ -28378,7 +28783,7 @@ var require_projects = __commonJS({
           return [{ kind: "splash", text: `No PROGRESS.md in ${rec.name} \u2014 not a master-plan project. Run the master-plan skill here first.` }];
         return [
           { kind: "enabled", value: rec.state.enabled },
-          { kind: "splash", text: `Workspace: ${rec.name} \u2014 NEXT: ${readPointer(focused, "") || "(none)"}` }
+          { kind: "splash", text: `Workspace: ${rec.name} \u2014 NEXT: ${readPointer(focused, project(rec).lane) || "(none)"}` }
         ];
       }
       function add(id2, p) {
@@ -28389,7 +28794,9 @@ var require_projects = __commonJS({
       function remove(id2) {
         const p = workspaces.get(id2);
         workspaces.delete(id2);
-        records.get(p)?.workspaceIds.delete(id2);
+        const rec = records.get(p);
+        rec?.workspaceIds.delete(id2);
+        if (rec && !rec.workspaceIds.size) stopWaitWatch(p);
       }
       async function refresh() {
         const r = await orca.host.call("workspace.list", {});
@@ -28427,6 +28834,7 @@ var require_projects = __commonJS({
         record,
         hydrate,
         runnerFor,
+        stopWaitWatch,
         setEnabled,
         setVisible,
         applySetting,
@@ -28699,7 +29107,19 @@ var require_skills = __commonJS({
       ];
     }
     function resources(sub) {
-      return path.join(__dirname, "..", "resources", sub);
+      const beside = path.join(__dirname, "resources", sub);
+      return fs2.existsSync(beside) ? beside : path.join(__dirname, "..", "resources", sub);
+    }
+    function sameTree(a, b7) {
+      const names = (d) => fs2.readdirSync(d).filter((f) => f !== "__pycache__").sort();
+      try {
+        return names(a).join("\n") === names(b7).join("\n") && names(a).every((f) => {
+          const x = path.join(a, f), y = path.join(b7, f);
+          return fs2.statSync(x).isDirectory() ? sameTree(x, y) : fs2.readFileSync(x).equals(fs2.readFileSync(y));
+        });
+      } catch {
+        return false;
+      }
     }
     function status() {
       const out = [];
@@ -28726,7 +29146,7 @@ var require_skills = __commonJS({
             continue;
           }
           const exists = fs2.existsSync(path.join(to2, "SKILL.md"));
-          if (exists && !force) {
+          if (exists && (!force || sameTree(from, to2))) {
             results.push({ engine: p.engine, name, action: "kept" });
             continue;
           }
@@ -28748,169 +29168,6 @@ var require_skills = __commonJS({
       return results;
     }
     module.exports = { REQUIRED, status, install, platforms };
-  }
-});
-
-// src/lanes.js
-var require_lanes = __commonJS({
-  "src/lanes.js"(exports, module) {
-    var fs2 = __require("fs");
-    var { execFile } = __require("child_process");
-    var { promisify } = __require("util");
-    var { progressPath } = require_progress();
-    var { lanePointerRe } = require_constants();
-    var GIT_TIMEOUT_MS = 1e4;
-    function laneNames(text) {
-      return [...new Set([...String(text).matchAll(/^NEXT\[([^\]]+)\]:/gm)].map((m) => m[1].trim()))];
-    }
-    function activePlan(text) {
-      const m = String(text).match(/^\|\s*PLAN-(\d+)\s*\|[^\n]*ACTIVE[^\n]*?\|\s*(\d+)\s*\/\s*(\d+)/m);
-      return m ? { nn: m[1], total: +m[3] } : null;
-    }
-    function doneSteps(text, nn2) {
-      const out = /* @__PURE__ */ new Set();
-      for (const m of String(text).matchAll(/^\|\s*(P(\d+)-S\w+)\s*\|([^\n]*)$/gm)) {
-        if (+m[2] === +nn2 && m[3].split("|").some((c) => /^(👤)?✅$/.test(c.trim()))) out.add(m[1]);
-      }
-      return out;
-    }
-    async function readLane(git, lane, nn2, hereDone) {
-      const l7 = lane.toLowerCase();
-      const rec = { lane, state: "no-branch", ref: null, updatedAt: null, next: null, doneThere: [] };
-      try {
-        const listed = (await git([
-          "for-each-ref",
-          "--sort=-committerdate",
-          "--format=%(refname:short)%09%(committerdate:unix)",
-          `refs/remotes/origin/${l7}`
-        ])).split(/\r?\n/).filter(Boolean).map((row) => {
-          const [ref, t] = row.split("	");
-          return { ref, updatedAt: +t * 1e3 };
-        });
-        const show = async (ref) => {
-          try {
-            return await git(["show", `${ref}:PROGRESS.md`]);
-          } catch (e) {
-            if (e && e.skip) return null;
-            throw e;
-          }
-        };
-        const exact = listed.find((r) => r.ref === `origin/${l7}/PLAN-${nn2}`);
-        const candidates = exact ? [exact] : listed;
-        for (const c of candidates) {
-          const text = await show(c.ref);
-          if (text == null) continue;
-          const pointer = text.match(lanePointerRe(lane));
-          const plan = activePlan(text);
-          if (!exact && (!pointer || !plan || +plan.nn !== +nn2)) continue;
-          const there = doneSteps(text, nn2);
-          return Object.assign(rec, {
-            state: "found",
-            ref: c.ref,
-            updatedAt: c.updatedAt,
-            next: pointer ? pointer[1].trim() : null,
-            doneThere: [...there].filter((id2) => !hereDone.has(id2)),
-            _done: there
-          });
-        }
-        return rec;
-      } catch {
-        return Object.assign(rec, { state: "unreadable" });
-      }
-    }
-    async function readLanes(dir, ownLane, { bin = "git", exec = promisify(execFile) } = {}) {
-      let text;
-      try {
-        text = fs2.readFileSync(progressPath(dir), "utf8");
-      } catch {
-        return { lanes: [], combined: null };
-      }
-      const mine = String(ownLane || "").trim().toLowerCase();
-      const others = laneNames(text).filter((n) => n.toLowerCase() !== mine);
-      if (!others.length) return { lanes: [], combined: null };
-      const plan = activePlan(text);
-      if (!plan) return { lanes: others.map((lane) => ({
-        lane,
-        state: "no-branch",
-        ref: null,
-        updatedAt: null,
-        next: null,
-        doneThere: []
-      })), combined: null };
-      const git = async (args) => {
-        try {
-          return (await exec(bin, args, {
-            cwd: dir,
-            timeout: GIT_TIMEOUT_MS,
-            windowsHide: true,
-            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
-          })).stdout;
-        } catch (e) {
-          throw Object.assign(new Error("git failed"), { skip: typeof (e && e.code) === "number" && !e.killed });
-        }
-      };
-      const hereDone = doneSteps(text, plan.nn);
-      const lanes = await Promise.all(others.map((lane) => readLane(git, lane, plan.nn, hereDone)));
-      const all = new Set(hereDone);
-      for (const r of lanes) {
-        for (const id2 of r._done || []) all.add(id2);
-        delete r._done;
-      }
-      return { lanes, combined: { plan: `PLAN-${plan.nn}`, done: all.size, total: plan.total } };
-    }
-    var LANE_REFRESH_MS = 10 * 60 * 1e3;
-    function ago(ts2, now) {
-      const m = Math.max(0, Math.round((now - ts2) / 6e4));
-      if (m < 1) return "just now";
-      if (m < 60) return m + "m ago";
-      if (m < 48 * 60) return Math.round(m / 60) + "h ago";
-      return Math.round(m / 1440) + "d ago";
-    }
-    function laneView({ lanes, combined }, now = Date.now()) {
-      const lines = lanes.map((r) => {
-        if (r.state !== "found") {
-          const text = `${r.lane} \xB7 ${r.state === "unreadable" ? "couldn't read" : "no branch found"}`;
-          return { text, dim: true, pre: text, steps: null, post: "" };
-        }
-        const n = r.doneThere.length;
-        const pre = `${r.lane} \xB7 NEXT ${r.next || "(none)"} \xB7 `;
-        const steps = { text: `${n} step${n === 1 ? "" : "s"} done your board doesn't show`, ids: r.doneThere };
-        const post = ` \xB7 updated ${ago(r.updatedAt, now)} (${r.ref})`;
-        return { text: pre + steps.text + post, dim: false, pre, steps, post };
-      });
-      return { lines, combined: combined ? `${combined.plan}: ${combined.done}/${combined.total} across all lanes` : null };
-    }
-    function laneRefresher(post, read = readLanes) {
-      const live = /* @__PURE__ */ new Map();
-      return (dir, ownLane) => {
-        if (!live.has(dir)) live.set(dir, (async () => {
-          try {
-            const r = await read(dir, ownLane);
-            if (!r.lanes.length) return null;
-            const v7 = laneView(r);
-            post({ kind: "lanes", ...v7 });
-            return v7.combined;
-          } catch {
-          }
-        })().finally(() => live.delete(dir)));
-        return live.get(dir);
-      };
-    }
-    function planText(frac, combined) {
-      if (combined) return ` \xB7 ${combined}`;
-      return frac ? ` \xB7 ${frac.done}/${frac.total}` : "";
-    }
-    module.exports = {
-      readLanes,
-      laneNames,
-      activePlan,
-      doneSteps,
-      laneView,
-      laneRefresher,
-      planText,
-      GIT_TIMEOUT_MS,
-      LANE_REFRESH_MS
-    };
   }
 });
 
@@ -29088,6 +29345,8 @@ var require_router = __commonJS({
     var { createSettings: createSettings2 } = require_settings();
     var { formId } = require_replay();
     var { validate } = require_forms();
+    var { nothingToBreak } = require_claims();
+    var { projectKey } = require_project_key();
     var ENGINES = ["claude", "codex"];
     var ACCOUNT_FORMS = /* @__PURE__ */ new Set(["presenceToken", "updateNow"]);
     function defaults() {
@@ -29128,6 +29387,13 @@ var require_router = __commonJS({
       } catch (e) {
         return `Could not install skills: ${String(e && e.message || e)}`;
       }
+    }
+    var SKILLS_KEY = "skills:version";
+    async function refreshSkills2({ storage, version, skills = require_skills() }) {
+      if (await storage.get(SKILLS_KEY) === version) return null;
+      const note = installSkills(skills, true);
+      await storage.set(SKILLS_KEY, version);
+      return note;
     }
     function createRouter2({
       orca,
@@ -29256,7 +29522,7 @@ var require_router = __commonJS({
           const rec = projects.record(p);
           projects.replay(p, [await configItem(rec), usageItem(rec), ...projects.opening()]);
           notifyIfAutoReviewGated(rec, send);
-          if (d.isMasterPlan(p)) refreshLanes(p, "");
+          if (d.isMasterPlan(p)) refreshLanes(p, projects.project(rec).lane);
         },
         async start(p) {
           if (!p) {
@@ -29278,12 +29544,19 @@ var require_router = __commonJS({
             return post({ kind: "form", form: "laneName", text: `This project has more than one driver (NEXT[<lane>]: pointers) \u2014 name your lane before starting.${lanes.length ? ` Lanes: ${lanes.join(", ")}.` : ""}` });
           }
           if (!running(p)) rec.replay.reset();
-          info(`Starting \u2014 NEXT: ${d.readPointer(p, "")}`);
+          info(`Starting \u2014 NEXT: ${d.readPointer(p, projects.project(rec).lane)}`);
+          projects.stopWaitWatch(p);
           projects.runnerFor(p)?.start();
         },
-        stop: (p) => runner(p)?.stop(),
+        stop: (p) => {
+          projects.stopWaitWatch(p);
+          runner(p)?.stop();
+        },
         // graceful (D-022)
-        abort: (p) => runner(p)?.abort(),
+        abort: (p) => {
+          projects.stopWaitWatch(p);
+          runner(p)?.abort();
+        },
         // hard, mid-step
         pause: (p) => runner(p)?.pauseManual(),
         // either engine (D-077)
@@ -29376,9 +29649,11 @@ var require_router = __commonJS({
         const why = validate("breakClaim", m);
         if (why) return post({ kind: "form", form: "breakClaim", text: why });
         const step = String(m.step).trim(), reason = String(m.reason).trim();
-        const h = await d.claims.holder(p, step);
-        if (!h) return info(`No claim on ${step} \u2014 nothing to break.`);
-        breaks.set(p, { step, reason, h });
+        const { refKey } = projectKey(p);
+        const h = await d.claims.holder(p, step, { refKey });
+        const none = nothingToBreak(step, h);
+        if (none) return info(none);
+        breaks.set(p, { step, refKey, reason, h });
         const lane = projects.project(projects.record(p)).lane;
         post({ kind: "form", form: "breakClaimConfirm", text: `Break the claim on ${step}? Held by ${held(h)}. It will be reattributed to you (${lane || "no lane set"}) with your reason: ${reason}` });
       }
@@ -29387,9 +29662,10 @@ var require_router = __commonJS({
         const b7 = breaks.get(p);
         breaks.delete(p);
         if (!b7) return;
-        const { step, reason, h } = b7;
+        const { step, refKey, reason, h } = b7;
         const res = await d.claims.breakClaim(p, {
           step,
+          refKey,
           driver: projects.project(projects.record(p)).lane,
           host: os2.hostname(),
           reason
@@ -29469,7 +29745,7 @@ var require_router = __commonJS({
       }
       return { route, register, handlers, commands, forms, attachChunk, sendConfig };
     }
-    module.exports = { createRouter: createRouter2, installSkills };
+    module.exports = { createRouter: createRouter2, installSkills, refreshSkills: refreshSkills2 };
   }
 });
 
@@ -29705,7 +29981,7 @@ var require_package = __commonJS({
     module.exports = {
       name: "plan-runner",
       displayName: "Plan Runner",
-      version: "0.7.1",
+      version: "0.8.0",
       description: "An SDK chat panel that autonomously drives a master-plan project \u2014 one fresh Claude context window per step, right inside VS Code.",
       publisher: "notacult",
       license: "Apache-2.0",
@@ -29876,8 +30152,7 @@ var require_package = __commonJS({
         "vendor:skills": "node scripts/vendor-skills.js",
         version: "node scripts/vendor-skills.js && git add resources",
         test: 'node --test "test/**/*.test.js"',
-        "build:orca": "node scripts/build-orca.js",
-        "build:spike": `esbuild orca/spike/worker/main.mjs --bundle --format=esm --platform=node --target=node20 --outfile=orca/spike/dist/main.mjs "--banner:js=import { createRequire as __cr } from 'module'; import { fileURLToPath as __fu } from 'url'; import { dirname as __dn } from 'path'; const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);"`
+        "build:orca": "node scripts/build-orca.js"
       },
       dependencies: {
         "@anthropic-ai/claude-agent-sdk": "^0.3.207"
@@ -30284,7 +30559,7 @@ var import_usage = __toESM(require_usage(), 1);
 var { guard } = import_guard.default;
 var { createBatcher } = import_batcher.default;
 var { createProjects } = import_projects.default;
-var { createRouter } = import_router.default;
+var { createRouter, refreshSkills } = import_router.default;
 var { createVisibility } = import_visibility.default;
 var { createSettings } = import_settings.default;
 var { createState } = import_state.default;
@@ -30294,7 +30569,7 @@ var { createNotify } = import_notify.default;
 var { wireUpdater } = import_updater.default;
 var { usageFor } = import_usage.default;
 var USAGE_KEYS = ["pauseThresholdPct", "pauseWeekThresholdPct", "pauseFableThresholdPct", "usagePollSeconds"];
-var VERSION = "0.7.1";
+var VERSION = "0.8.0";
 var runtime = () => process.versions.bun ? "bun" : "node";
 var shell = null;
 function activate(orca) {
@@ -30342,6 +30617,8 @@ function activate(orca) {
     await guard(settings.load, "settings.load")();
     const imported = importLine(await guard(() => importVscode({ orca, settings }), "import:vscode")());
     if (imported) notes.push(imported);
+    const refreshed = await guard(() => refreshSkills({ storage: orca.storage, version: VERSION }), "skills.refresh")();
+    if (typeof refreshed === "string") notes.push(refreshed);
     guard(applyUsage, "usage.setConfig")();
     await guard(projects.attach, "projects.attach")();
     update = wireUpdater({

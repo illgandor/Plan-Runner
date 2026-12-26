@@ -27,9 +27,12 @@ bounded step at a time.
 > says "assessment only," do STEP 0–2 and report the step; don't implement.
 
 ## STEP 0 — Confirm it's a master-plan project
-Require at the repo root: `PROGRESS.md`, `SESSION_PROMPT.md`, and a `planning/`
-directory. If any is missing, STOP and tell the owner to run the **master-plan**
-skill to set up (or ADOPT) the planning system first. Do not improvise a plan.
+The **project folder** is the folder that holds `PROGRESS.md`: the repo's top, or a
+subfolder when one repo holds several projects. Require in it: `PROGRESS.md`,
+`SESSION_PROMPT.md`, and a `planning/` directory. If any is missing, STOP and tell
+the owner to run the **master-plan** skill to set up (or ADOPT) the planning system
+first. Do not improvise a plan.
+Every path and command below is relative to the project folder, so run them there.
 
 ## STEP 1 — Read PROGRESS.md, find the one step
 Read all of PROGRESS.md (it is size-capped, so this is cheap). Find `## ▶ NEXT
@@ -50,8 +53,11 @@ State the step ID and its Objective verbatim before touching code.
 Run the gate named in the step's last Completion box (commands in
 `planning/reference/GATES.md`). If it is already red, fixing it is the first part
 of your job — you may not build on a red base.
-Also run `git status`; if the tree is dirty from a crashed session, finish-and-commit
-or reset that leftover work before implementing — never build on top of it.
+Also run `git status -- .` in the project folder; if it is dirty from a crashed
+session, finish-and-commit or reset that leftover work before implementing — never
+build on top of it. Changes outside the project folder are another project's live
+work: never commit, reset or stash them (`git reset --hard` and a bare `git stash`
+take the whole repo).
 If CONVENTIONS.md has a §Shared-repo rules section, this repo has more than one
 driver: `git fetch` and STOP if the branch is behind its upstream. The commits you
 are missing include someone else's close-out, so STEP 1's pointer was stale and the
@@ -70,9 +76,11 @@ Satisfy every Completion-criteria box and the Verify command — no more, no les
 
 ## STEP 5 — Close out (same invocation, in this order)
 1. **Commit** as `"<step-id>: <title>"`; narrative detail goes in the commit
-   body, nowhere else. Deploy steps: set any new env vars FIRST, then verify the
-   deploy before continuing. (No-git project: record the step ID + a
-   one-line summary in the session entry instead of committing.)
+   body, nowhere else. Stage only the project folder: `git add -- .`, run there. A
+   file the step names outside it is added by its own path. Deploy steps: set any
+   new env vars FIRST, then verify the deploy before continuing. (No-git project:
+   record the step ID + a one-line summary in the session entry instead of
+   committing.)
 2. **Update PROGRESS.md in one pass:** refresh the header `Updated:` line (date ·
    session · branch · HEAD — record HEAD as the **step's code commit** from 5.1,
    the substantive artifact, not the later doc-closeout commit); flip the board
@@ -88,12 +96,14 @@ Satisfy every Completion-criteria box and the Verify command — no more, no les
    required) — Plan Runner holds the step until then.
 3. **OWNER_TODO.md:** add any human-only work to `## Open`, tagged with the
    step ID.
-4. **Run `python planning/tools/plan_check.py` — it must exit 0** before you
-   stop. Fix any FAIL and re-run. Never hand off a red build or a failing check.
+4. **Run `python planning/tools/plan_check.py` from the project folder — it must
+   exit 0** before you stop. Fix any FAIL and re-run. Never hand off a red build or
+   a failing check.
 5. **Commit the doc closeout** as a separate `planning: close out <step-id>`
    commit (keeps 5.1's step commit clean; matches the repo's `planning:`-prefixed
    convention). Do this after plan_check is green so the committed docs are the
-   verified ones. Leave the working tree clean at handoff.
+   verified ones. Stage as in 5.1, and leave the project folder clean at handoff
+   (`git status -- .` lists nothing).
 6. **Push to the remote** if the repo has an upstream: `git push` the current
    branch, **fast-forward only — never force**. This is a backup/sync so a step's
    work can't strand on one machine and progress stays visible on the host; it is
