@@ -109,7 +109,7 @@ async function rig({ open = [] } = {}) {
     orca, post: (item) => posts.push(item),
     isMasterPlan: () => true, readPointer: () => 'P01-S01 — x', usageFor: () => meter,
     makeRunner: (project) => Object.assign(new EventEmitter(), { project, running: false, start() {} }),
-    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }), log: () => {},
+    makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }), log: () => {},
     pendingFor: (p) => open.filter((e) => e.payload.id === p),
   });
   const router = createRouter({

@@ -28,7 +28,23 @@ function platforms() {
   ];
 }
 
-function resources(sub) { return path.join(__dirname, '..', 'resources', sub); }
+// The Orca build bundles this file into the plugin's root, so there resources/ sits BESIDE it (P33-S07).
+function resources(sub) {
+  const beside = path.join(__dirname, 'resources', sub);
+  return fs.existsSync(beside) ? beside : path.join(__dirname, '..', 'resources', sub);
+}
+
+// Is the installed copy already the bundled one, file for file? (__pycache__ is Python's, not ours.)
+// Walked by hand: readdirSync's `recursive` is silently ignored on the Node of our oldest VS Code (18.15).
+function sameTree(a, b) {
+  const names = (d) => fs.readdirSync(d).filter((f) => f !== '__pycache__').sort();
+  try {
+    return names(a).join('\n') === names(b).join('\n') && names(a).every((f) => {
+      const x = path.join(a, f), y = path.join(b, f);
+      return fs.statSync(x).isDirectory() ? sameTree(x, y) : fs.readFileSync(x).equals(fs.readFileSync(y));
+    });
+  } catch { return false; } // unreadable → treat as different, so it is backed up first
+}
 
 function status() {
   const out = [];
@@ -56,7 +72,9 @@ function install({ force = false } = {}) {
       const from = path.join(p.src, name), to = path.join(p.root, name);
       if (!fs.existsSync(path.join(from, 'SKILL.md'))) { results.push({ engine: p.engine, name, action: 'missing-source' }); continue; }
       const exists = fs.existsSync(path.join(to, 'SKILL.md'));
-      if (exists && !force) { results.push({ engine: p.engine, name, action: 'kept' }); continue; }
+      // Already ours → leave it, and leave the ONE backup slot alone: VS Code and Orca each refresh on
+      // an update, and the second would otherwise park our own copy over the owner's edited one.
+      if (exists && (!force || sameTree(from, to))) { results.push({ engine: p.engine, name, action: 'kept' }); continue; }
       if (exists) {
         const bak = path.join(p.backups, name);
         try {

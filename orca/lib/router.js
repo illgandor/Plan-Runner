@@ -56,6 +56,16 @@ function installSkills(skills, force) {
   }
 }
 
+// extension.js activate(): an update refreshes the skills once per plugin version, stamped in the
+// plugin's own storage. Same version → nothing is touched. Returns the one-line note, or null.
+const SKILLS_KEY = 'skills:version';
+async function refreshSkills({ storage, version, skills = require('../../src/skills') }) {
+  if (await storage.get(SKILLS_KEY) === version) return null;
+  const note = installSkills(skills, true);
+  await storage.set(SKILLS_KEY, version);
+  return note;
+}
+
 // `post` records into the focused project's replay and posts; `send` only posts (main.mjs).
 // `settings` = main.mjs's loaded settings.js cache (S15); reads never cost a host call.
 function createRouter({ orca, projects, post, send = post, version = '', log = console.error,
@@ -362,4 +372,4 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
   return { route, register, handlers, commands, forms, attachChunk, sendConfig };
 }
 
-module.exports = { createRouter, installSkills };
+module.exports = { createRouter, installSkills, refreshSkills };

@@ -132,7 +132,7 @@ async function shell() {
     usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({}) }),
     makeRunner: (project) => (runners[project.path] = Object.assign(new EventEmitter(),
       { project: { ...project, lane: 'Tyler' }, running: false, starts: 0, start() { this.starts++; }, stop() {}, abort() {} })),
-    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }),
+    makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }),
     startWaitWatch: (o) => { const w = { ...o, stopped: false, stop() { w.stopped = true; } }; watches.push(w); return w; } });
   const router = createRouter({ orca, projects, post: (i) => posts.push(i), log: assert.ifError, ...fakes,
     isLaned: () => false, laneRefresher: () => async () => null });

@@ -83,7 +83,7 @@ test('projects hydrate stored state, read settings into the run, and restart pre
     isMasterPlan: () => true, readPointer: () => '', pendingFor: () => [],
     usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({}) }),
     makeRunner: (project) => Object.assign(new EventEmitter(), { project }),
-    makePresence: () => { const l = { stopped: false, setUsage() {}, update() {}, stop() { l.stopped = true; } }; loops.push(l); return l; },
+    makePresence: () => { const l = { stopped: false, setUsage() {}, setRefused() {}, update() {}, stop() { l.stopped = true; } }; loops.push(l); return l; },
     log: () => {} });
   await projects.attach();
   const rec = projects.record(A);

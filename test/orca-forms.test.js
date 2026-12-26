@@ -34,7 +34,7 @@ async function rig({ enabled = true, laned = false, name = '', holder = null } =
     isMasterPlan: () => true, readPointer: () => 'P01-S01 — x', usageFor: () => meter,
     makeRunner: (project) => Object.assign(new EventEmitter(), { project, running: false,
       start() { started.push(this.project.lane); } }),
-    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }), log: () => {},
+    makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }), log: () => {},
   });
   const router = createRouter({
     orca, projects, settings, post: (item) => projects.postFor(projects.focused(), item), log: () => {},

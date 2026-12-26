@@ -85,3 +85,37 @@ test('CODEX_MODELS is refreshed to the gpt-5.6 tier (sol/terra/luna) plus (defau
   // the retired gpt-5 generation is gone from the picker
   assert.ok(!CODEX_CAPS.models.includes('gpt-5-codex') && !CODEX_CAPS.models.includes('gpt-5'));
 });
+
+// P33-S07: VS Code and Orca each refresh on an update. The second must not push the owner's edited
+// copy out of the one backup slot by parking the copy the first had just installed.
+test('a second forced install leaves an identical copy, and the backup, alone', () => {
+  withHomes((claude) => {
+    skills.install();
+    fs.writeFileSync(path.join(claude, 'skills', 'next-step', 'SKILL.md'), 'HAND-EDITED');
+    skills.install({ force: true });
+    fs.mkdirSync(path.join(claude, 'skills', 'master-plan', 'scripts', '__pycache__')); // Python's, not an edit
+    const again = skills.install({ force: true });
+    assert.ok(again.every((r) => r.action === 'kept'), JSON.stringify(again));
+    assert.strictEqual(fs.readFileSync(path.join(claude, 'plan-runner-skill-backups', 'next-step', 'SKILL.md'), 'utf8'),
+      'HAND-EDITED');
+    // An edit in a subfolder is a difference too.
+    fs.appendFileSync(path.join(claude, 'skills', 'master-plan', 'scripts', 'plan_check.py'), '# mine');
+    assert.deepStrictEqual(skills.install({ force: true }).filter((r) => r.action === 'updated'),
+      [{ engine: 'claude', name: 'master-plan', action: 'updated' }]);
+  });
+});
+
+// P33-S07: the Orca build bundles skills.js into the plugin root, BESIDE resources/ (not in a src/).
+// It used to look one folder up, find nothing, and answer "already up to date".
+test('in the Orca plugin layout the bundled skills are found', () => {
+  const root = tmpHome();
+  try {
+    fs.copyFileSync(path.join(__dirname, '..', 'src', 'skills.js'), path.join(root, 'skills.js'));
+    fs.cpSync(path.join(__dirname, '..', 'resources'), path.join(root, 'resources'), { recursive: true });
+    withHomes((claude, codex) => {
+      const res = require(path.join(root, 'skills.js')).install({ force: true });
+      assert.ok(res.every((r) => r.action === 'updated'), JSON.stringify(res));
+      for (const name of skills.REQUIRED) assert.ok(has(claude, name) && has(codex, name), name);
+    });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

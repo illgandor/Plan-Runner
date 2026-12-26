@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createProjects } = require('../orca/lib/projects.js');
-const { createRouter } = require('../orca/lib/router.js');
+const { createRouter, refreshSkills } = require('../orca/lib/router.js');
+const { fakeOrca } = require('./helpers/fake-orca.js');
 
 const ROOT = path.join(__dirname, '..');
 const A = 'C:\\work\\alpha', PLAIN = 'C:\\work\\notes';
@@ -40,7 +41,7 @@ async function rig({ enabled = false } = {}) {
     isMasterPlan: (p) => p === A, readPointer: () => 'P01-S01 — x', usageFor: () => meter,
     makeRunner: (project) => Object.assign(new EventEmitter(), { project, running: false,
       start() { started.push(project.path); } }),
-    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }), log: () => {},
+    makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }), log: () => {},
   });
   const provider = { chat: (a) => chats.push(a), interrupt() {}, stop() {} };
   const router = createRouter({
@@ -237,7 +238,7 @@ test("a laned project: Starting shows its own lane's NEXT, and the other lanes l
     const projects = createProjects({ orca, post, settings, log() {},
       usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({}) }),
       makeRunner: () => Object.assign(new EventEmitter(), { start() {} }),
-      makePresence: () => ({ setUsage() {}, update() {}, stop() {} }) });
+      makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }) });
     const router = createRouter({ orca, projects, post, settings, log() {}, findCodex: () => null });
     await projects.attach();
     await handlers['workspace.changed']({ context: { workspaceId: 'w' } });
@@ -250,4 +251,23 @@ test("a laned project: Starting shows its own lane's NEXT, and the other lanes l
     assert.strictEqual(view.length, 1);
     assert.deepStrictEqual(view[0].lines.map((l) => l.text), ['Tyler · no branch found']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// P33-S07 (research 29 §6, N5): an Orca update refreshes the skills once, as extension.js activate() does.
+test('a version change refreshes the skills once; the same version touches nothing', async () => {
+  const { storage, store } = fakeOrca();
+  const forced = [];
+  const skills = { install: (o) => { forced.push(o); return [{ name: 'next-step', action: 'updated' }]; } };
+  assert.strictEqual(await refreshSkills({ storage, version: '0.8.0', skills }), 'Skills updated: next-step');
+  assert.strictEqual(await refreshSkills({ storage, version: '0.8.0', skills }), null);
+  assert.deepStrictEqual(forced, [{ force: true }]);
+  assert.strictEqual(store.get('skills:version'), '0.8.0');
+  await refreshSkills({ storage, version: '0.8.1', skills });
+  assert.strictEqual(forced.length, 2, 'the next version installs again');
+});
+
+test('a skill whose backup failed is told, not hidden', async () => {
+  const skills = { install: () => [{ name: 'next-step', action: 'updated' }, { name: 'master-plan', action: 'backup-failed' }] };
+  assert.strictEqual(await refreshSkills({ storage: fakeOrca().storage, version: '0.8.0', skills }),
+    'Skills updated: next-step · Skills left as-is (backup failed): master-plan');
 });

@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createProjects } = require('../orca/lib/projects.js');
+const { startPresence } = require('../src/presence.js');
 
 const A = 'C:\\work\\alpha', B = 'C:\\work\\beta', PLAIN = 'C:\\work\\notes';
 const MASTER = new Set([A, B]);
@@ -172,4 +173,52 @@ test("a laned project's splash shows its own lane's NEXT", async () => {
     await handlers['workspace.changed']({ context: { workspaceId: 'w' } });
     assert.strictEqual(projects.opening()[1].text, `Workspace: ${path.basename(dir)} — NEXT: P06-S30 — his`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// P33-S07 (research 29 §6, N1): Orca arms the "step is free" notice as extension.js does. The runner
+// and the timer are fakes; the presence loop is the real one.
+test("a run that ends on the other driver's claim arms the step-free notice, and a start clears it", async () => {
+  const ticks = [], shown = [], armed = [], runners = {};
+  let on = true;
+  const projects = createProjects({
+    orca: { host: { call: async () => ({ workspaces: [] }) }, events: { on() {} } },
+    post() {}, isMasterPlan: () => true, readPointer: () => '',
+    usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => null }),
+    makeRunner: (p) => (runners[p.path] = Object.assign(new EventEmitter(), { project: p, abort() {}, onUsageUpdate() {} })),
+    settings: { get: (k) => (k === 'presenceName' ? 'Reno' : 0), token: () => '' },
+    notify: { wire() {}, say() {}, handoff: (rec, step) => shown.push([rec.path, step]) },
+    makePresence: (rec, onPeers, onHandoff) => {
+      const l = startPresence({ cwd: rec.path, ctx: { cfg: {}, project: rec.name, user: 'Reno' }, onPeers, onHandoff,
+        client: { heartbeat: async () => true, peers: async () => [], reportUsage: async () => true },
+        handoff: { pointer: () => 'P20-S04 — x', free: () => true },
+        setTimer: (fn) => { ticks.push(fn); return fn; }, clearTimer: (fn) => { ticks.splice(ticks.indexOf(fn), 1); } });
+      return { ...l, setRefused: (s) => { armed.push(s); l.setRefused(s); } };
+    },
+    log: (...a) => { throw new Error(a.join(' ')); }, // guard() would hide a throw from this test
+  });
+  const tick = () => ticks.slice().forEach((fn) => fn());
+  const end = (r, verdict) => { r._claim = verdict && { step: 'P20-S04', verdict }; r.emit('done', { state: 'waiting' }); };
+  projects.setVisible(true);
+  projects.setEnabled(A, true);
+  const r = projects.runnerFor(A);
+  for (const verdict of ['taken', 'unreachable', null]) end(r, verdict);
+  tick();
+  assert.deepStrictEqual([armed, shown], [[], []], 'only a HELD claim is a refusal');
+
+  end(r, 'held');
+  assert.deepStrictEqual(armed, ['P20-S04']);
+  tick(); tick();
+  assert.deepStrictEqual(shown, [[A, 'P20-S04 — x']], 'told once, on the beat that already runs');
+
+  end(r, 'held');
+  r.emit('status', { state: 'running', step: 'P20-S04' });
+  assert.strictEqual(armed.at(-1), null);
+  tick();
+  assert.strictEqual(shown.length, 1, 'a working window needs no invitation');
+
+  projects.setEnabled(A, false); // presence off
+  const before = armed.length;
+  r.emit('status', { state: 'running', step: 'P20-S04' });
+  end(r, 'held');
+  assert.strictEqual(armed.length, before);
 });

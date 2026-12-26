@@ -192,8 +192,18 @@ function createProjects({
     for (const [ev, toItem] of Object.entries(RUNNER_EVENTS))
       rec.runner.on(ev, guard((d) => postFor(p, toItem(d || {})), `runner.${ev}`, log));
     // Presence rides runner EVENTS (P10-S05): status/done/paused are the transitions, as on VS Code.
-    rec.runner.on('status', guard((s) => { if (s && s.step) rec.step = s.step; syncPresence(rec); }, 'presence.status', log));
-    rec.runner.on('done', guard(() => { rec.step = null; syncPresence(rec); }, 'presence.done', log));
+    rec.runner.on('status', guard((s) => {
+      if (s && s.step) rec.step = s.step;
+      // Cleared BEFORE the sync: that beats at once, and would announce the step this Start is taking.
+      if (s && (s.state === 'running' || s.state === 'finalizing')) rec.presence?.setRefused(null);
+      syncPresence(rec);
+    }, 'presence.status', log));
+    // A run that ended on the OTHER driver's claim arms the "step is free" notice (P20-S03); working clears it.
+    rec.runner.on('done', guard(() => {
+      rec.step = null; syncPresence(rec);
+      const c = rec.runner._claim;
+      if (c && c.verdict === 'held') rec.presence?.setRefused(c.step);
+    }, 'presence.done', log));
     rec.runner.on('paused', guard(() => syncPresence(rec), 'presence.paused', log));
     // S17: `ws:<path>:running` brackets a step, so the next activate can tell it died mid-turn.
     const on = (ev, fn) => rec.runner.on(ev, guard(fn, `status.${ev}`, log));

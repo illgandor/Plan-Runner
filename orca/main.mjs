@@ -18,7 +18,7 @@ import usageLib from '../src/usage.js';
 const { guard } = guardLib;
 const { createBatcher } = batcherLib;
 const { createProjects } = projectsLib;
-const { createRouter } = routerLib;
+const { createRouter, refreshSkills } = routerLib;
 const { createVisibility } = visibilityLib;
 const { createSettings } = settingsLib;
 const { createState } = stateLib;
@@ -65,8 +65,8 @@ export default function activate(orca) {
       fableThreshold: settings.get('pauseFableThresholdPct'), pollSec: settings.get('usagePollSeconds') };
     for (const e of ['claude', 'codex']) usageFor(e).setConfig(cfg);
   };
-  // One-time lines ("Imported N settings", "Updated to vX — resumed N run(s)") said on the next panel
-  // `ready`; the self-update banner is re-said on every `ready` until its state moves on (S21).
+  // One-time lines ("Imported N settings", "Skills updated: …", "Updated to vX — resumed N run(s)")
+  // said on the next panel `ready`; the self-update banner is re-said on every `ready` until its state moves on (S21).
   const notes = [];
   let banner = null;
   let update = null;
@@ -76,6 +76,9 @@ export default function activate(orca) {
     await guard(settings.load, 'settings.load')();
     const imported = importLine(await guard(() => importVscode({ orca, settings }), 'import:vscode')());
     if (imported) notes.push(imported);
+    // Before any run can resume below: its step reads the skills this version ships.
+    const refreshed = await guard(() => refreshSkills({ storage: orca.storage, version: VERSION }), 'skills.refresh')();
+    if (typeof refreshed === 'string') notes.push(refreshed); // guard answers a failure with an object
     guard(applyUsage, 'usage.setConfig')();
     await guard(projects.attach, 'projects.attach')();
     // Self-update (S21, research 24 §4): after attach, because hydrate() reads the resume note

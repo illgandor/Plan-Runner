@@ -29,7 +29,7 @@ function rig(stored = {}) {
     isMasterPlan: () => true,
     usageFor: () => Object.assign(new EventEmitter(), { start() {}, snapshot: () => ({}) }),
     makeRunner: (project) => { const r = Object.assign(new EventEmitter(), { project, abort() {} }); runners.push(r); return r; },
-    makePresence: () => ({ setUsage() {}, update() {}, stop() {} }),
+    makePresence: () => ({ setUsage() {}, setRefused() {}, update() {}, stop() {} }),
     pendingFor: () => [],
     log: () => {},
   });
