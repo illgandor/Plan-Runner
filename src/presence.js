@@ -7,6 +7,7 @@
 const { execFileSync } = require('child_process');
 const { projectId, presenceConfig } = require('./presence-id');
 const { claimRef, CLAIM_TIMEOUT_MS } = require('./claims');
+const { projectKey } = require('./project-key');
 const { leadingStepId } = require('./adaptive');
 const { readPointer } = require('./progress');
 
@@ -149,7 +150,7 @@ async function reportUsage(snap, opts = {}) {
 // checkout (research 03 §2.5) — and it is only ever reached while a refusal is remembered.
 function claimFree(cwd, step, { exec = execFileSync, timeout = CLAIM_TIMEOUT_MS } = {}) {
   try {
-    return !String(exec('git', ['ls-remote', 'origin', claimRef(step)], {
+    return !String(exec('git', ['ls-remote', 'origin', claimRef(step, projectKey(cwd, { exec }).refKey)], {
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, // never block an idle window on a password
     }) || '').trim();

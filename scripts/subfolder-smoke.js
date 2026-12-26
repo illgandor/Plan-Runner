@@ -12,7 +12,6 @@ const os = require('os');
 const path = require('path');
 const { make } = require('./adaptive-smoke');
 const session = require('../src/session');
-const claims = require('../src/claims');
 const lanes = require('../src/lanes');
 const presence = require('../src/presence');
 const { projectId } = require('../src/presence-id');
@@ -131,6 +130,15 @@ const ROWS = [
     const lost = first.said.find((t) => /changed hands/.test(t));
     return { ok: !lost && started(second), saw: lost || 'both keep their claim' };
   } },
+  { n: '2c', name: 'One project, one step: its own PC, another PC, the step-free notice', async run(s) {
+    const cwd = s.dir('a', WEB), other = s.dir('b', WEB);
+    await drive(cwd, 'ann');
+    const again = await drive(cwd, 'ann'); // a run that died: its claim is taken back
+    const far = await drive(other, 'ann', { host: 'elsewhere' });
+    const free = presence.claimFree(other, S1);
+    return { ok: started(again) && /claimed by ann/.test(far.detail) && free === false,
+      saw: `again: ${started(again) ? 'starts' : again.detail} | elsewhere: ${far.detail} | step-free notice: ${free === false ? 'held' : 'free'}` };
+  } },
   { n: '3', name: 'The presence id', async run(s) {
     const [x, y] = [projectId(s.dir('a', API)), projectId(s.dir('a', WEB))];
     return { ok: x !== y, saw: x === y ? 'one id for both projects' : 'two ids' };
@@ -210,25 +218,14 @@ const ROWS = [
   } },
 ];
 
-// The rules PLAN-33 §5 froze, tried by hand before S11 to S13 build them. Not today's behaviour.
+// The rules PLAN-33 §5 froze, tried by hand before S12 and S13 build them. Not today's behaviour. R1 and R2
+// (the claim ref) are built: rows 2a to 2c run the real code. R3 runs the real id on the real server.
 const scopedGit = async (cwd, o) => ({ ...await gitState(cwd, o),
   clean: sh(cwd, 'status', '--porcelain', '--', '.') === '',
   pushed: sh(cwd, 'rev-list', '--count', '@{u}..HEAD', '--', '.') === '0' });
 const RULES = [
-  { n: 'R1', name: 'refs/claims-in/<key>/<step> beside refs/claims/<step>', async run(s) {
-    const mine = sh(s.a, 'commit-tree', claims.EMPTY_TREE, '-m', 'x');
-    const refs = [`refs/claims/${S1}`, `refs/claims-in/api-1/${S1}`, `refs/claims-in/web-app-2/${S1}`];
-    const codes = refs.map((r) => trySh(s.a, 'push', `--force-with-lease=${r}:`, 'origin', `${mine}:${r}`).code);
-    return { ok: codes.every((c) => c === 0), saw: codes.every((c) => c === 0) ? 'all three taken' : `exit codes ${codes}` };
-  } },
-  { n: 'R2', name: 'The step-free notice (src/presence.js), with the new claim ref', async run(s) {
-    const mine = sh(s.a, 'commit-tree', claims.EMPTY_TREE, '-m', 'x');
-    sh(s.a, 'push', '-q', 'origin', `${mine}:refs/claims-in/api-1/${S1}`);
-    const free = presence.claimFree(s.dir('b', API), S1);
-    return { ok: free === false, saw: free ? 'says "free" while the step is held' : 'sees the claim' };
-  } },
   { n: 'R3', name: 'The presence id <remote>#<key>, key with a space, on the real server', async run(s) {
-    const id = `${projectId(s.dir('a', WEB))}#${WEB}`;
+    const id = projectId(s.dir('a', WEB));
     const { createServer } = require('../presence-server/server');
     const srv = createServer({ token: 't' });
     await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });

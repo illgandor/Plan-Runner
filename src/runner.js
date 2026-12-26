@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const claims = require('./claims');
+const { projectKey } = require('./project-key');
 const { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT } = require('./constants');
 const { readPointer, isLaned, rosterDrivers, progressPath } = require('./progress');
 const { laneNames, trunkRef } = require('./lanes');
@@ -681,10 +682,11 @@ class Runner extends EventEmitter {
     this._claim = null;
     const stepId = adaptive.leadingStepId(pointer);
     if (!stepId || !this.project.lane || !this._shared()) return null;
-    const me = { step: stepId, driver: this.project.lane, host: os.hostname() };
+    const { refKey } = projectKey(this.project.path); // two projects in one repo never meet (§Project key)
+    const me = { step: stepId, refKey, driver: this.project.lane, host: os.hostname() };
     // An unreadable holder is refused like an absent one: somebody has the ref, we cannot say who.
     const holder = async () => {
-      const h = await this.claims.holder(this.project.path, stepId);
+      const h = await this.claims.holder(this.project.path, stepId, { refKey });
       return h && h.unreachable ? null : h;
     };
     let res = await this.claims.take(this.project.path, me);
@@ -701,7 +703,7 @@ class Runner extends EventEmitter {
       }
       res = { ...res, holder: h };
     }
-    this._claim = { step: stepId, ...res };
+    this._claim = { step: stepId, refKey, ...res };
     return this._claim;
   }
 
@@ -718,7 +720,7 @@ class Runner extends EventEmitter {
     this._claim = null;
     if (!c || c.verdict !== 'taken' || c.step !== stepId) return;
     const gen = this._gen;
-    const res = await this.claims.release(this.project.path, stepId, c.sha);
+    const res = await this.claims.release(this.project.path, stepId, c.sha, { refKey: c.refKey });
     if (res && res.lost && gen === this._gen)
       this.emit('status', { state: 'running', step: stepId,
         detail: `The claim on ${stepId} changed hands during this run and was left alone.` });

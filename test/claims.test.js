@@ -222,6 +222,37 @@ test('claims.js requires no vscode, reads nothing from presence, and never passe
   assert.strictEqual(claimRef(' P18-S01 '), 'refs/claims/P18-S01');
 });
 
+// P33-S11, §Project key: a project at its repo's top keeps today's ref; one in a subfolder has its own.
+test('every claim call uses the ref of the project it is given', async () => {
+  assert.strictEqual(claimRef('P18-S01', ''), 'refs/claims/P18-S01');
+  const refKey = 'web-app-1a2b3c4d', ref = `refs/claims-in/${refKey}/P18-S01`;
+  assert.strictEqual(claimRef('P18-S01', refKey), ref);
+  const { exec, calls } = fakeGit({ 'commit-tree': 'fee003a\n', 'ls-remote': `fee003a\t${ref}\n` });
+  const me = { step: 'P18-S01', refKey, driver: 'tyler', host: 'box' };
+  await take('/repo', me, OPTS(exec));
+  await reclaim('/repo', me, 'fee003a', OPTS(exec));
+  await breakClaim('/repo', { ...me, reason: 'stuck' }, 'fee003a', OPTS(exec));
+  await holder('/repo', 'P18-S01', { refKey, exec });
+  await release('/repo', 'P18-S01', 'fee003a', { refKey, exec });
+  assert.strictEqual((await breakClaim('/repo', { ...me }, 'fee003a', OPTS(exec))).ref, ref, 'a refusal names it too');
+  const remote = calls.map((c) => c.args).filter((a) => /push|ls-remote|fetch/.test(a[0]));
+  assert.deepStrictEqual(remote.map((a) => a[0]), ['push', 'push', 'push', 'ls-remote', 'fetch', 'push']);
+  for (const a of remote) {
+    assert.ok(a.join(' ').includes(ref), a.join(' '));
+    assert.doesNotMatch(a.join(' '), /refs\/claims\//, 'never the ref of the project at the top');
+  }
+});
+
+// Both Break commands must ask for the opened project's claim. extension.js needs the vscode host, so this
+// reads the source; Orca's half also runs in orca-forms.
+test('both Break commands pass the project key to the read and to the break', () => {
+  for (const f of ['src/extension.js', 'orca/lib/router.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    assert.match(src, /claims\.holder\([^)]*, step, \{ refKey \}\)/, f);
+    assert.match(src, /claims\.breakClaim\([^{]*\{ step, refKey,/, f);
+  }
+});
+
 // P30-S04: the fakes above prove the verdicts; this proves the DEFAULT async exec against real git —
 // the payload reaches commit-tree over stdin, a second take is refused, the holder reads back.
 test('real git: take → held → holder → release on a scratch bare origin (default async exec)', async () => {

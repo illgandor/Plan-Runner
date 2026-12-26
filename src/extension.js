@@ -11,6 +11,7 @@ const mcp = require('./mcp');
 const { Runner, readLedger, buildDigest } = require('./runner');
 const { isMasterPlan, readPointer, readPlanFraction } = require('./progress');
 const claims = require('./claims');   // ONLY for the break command — the runner has its own injection
+const { projectKey } = require('./project-key');
 const skills = require('./skills');
 const updater = require('./updater');
 const { usageFor, stopUsage, resetText } = require('./usage');
@@ -224,7 +225,8 @@ async function breakClaimCommand() {
     validateInput: (v) => ((v || '').trim() ? null : 'Name the step whose claim you are breaking.'),
   })) || '').trim();
   if (!step) return;                                   // dismissed — a break is never assumed
-  const h = await claims.holder(p.path, step);
+  const { refKey } = projectKey(p.path);
+  const h = await claims.holder(p.path, step, { refKey });
   const none = claims.nothingToBreak(step, h);
   if (none) return void vscode.window.showInformationMessage(none);
   const held = `${h.driver || '(unknown)'} on ${h.host || '(unknown)'} since ${h.ts || '(unknown)'}`;
@@ -237,7 +239,8 @@ async function breakClaimCommand() {
     { modal: true, detail: `It will be reattributed to you (${p.lane || 'no lane set'}) with your reason.` },
     'Break claim');
   if (go !== 'Break claim') return;
-  const res = await claims.breakClaim(p.path, { step, driver: p.lane, host: require('os').hostname(), reason }, h.sha);
+  const res = await claims.breakClaim(p.path,
+    { step, refKey, driver: p.lane, host: require('os').hostname(), reason }, h.sha);
   const msg = res.verdict === 'taken'
     ? `Broke the claim on ${step} (was ${held}) — you hold it now. Reason: ${reason}`
     // `held` here means it changed hands while the dialog was open; the lease caught it (§4.4).

@@ -6,6 +6,7 @@
 'use strict';
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { projectKey } = require('./project-key');
 
 // git@github.com:u/r.git · https://github.com/u/r/ · ssh://git@github.com:22/u/r → github.com/u/r
 function normalizeRemote(url) {
@@ -19,9 +20,8 @@ function normalizeRemote(url) {
 }
 
 // Never throws: a missing git, a missing origin, or a non-repo cwd are all handled here.
-// The `rev-parse` costs a second spawn, so it only runs on the no-remote path — a repo WITH an
-// origin still pays exactly one git call, which is what the once-per-loop budget in presence.js
-// was sized for.
+// A project in a subfolder of its repo adds `#<key>` (P33-S11, §Project key), so two projects in one repo are
+// two ids. Asking costs a second git call; presence.js resolves the id once per loop, never per tick.
 function projectId(cwd, { exec = execFileSync } = {}) {
   const git = (...args) => {
     try {
@@ -30,12 +30,13 @@ function projectId(cwd, { exec = execFileSync } = {}) {
     } catch { return ''; }
   };
   const remote = normalizeRemote(git('remote', 'get-url', 'origin'));
-  if (remote) return remote;
+  const { top, key } = projectKey(cwd, { exec });
+  const own = key ? `#${key}` : '';
+  if (remote) return remote + own;
   // `local/` namespaces it so it can never be confused with (or collide with) a real remote id.
   // Two unrelated remote-less repos that share a folder name DO collide — advisory data, and the
   // prefix makes it obvious on the dashboard. Give one of them a remote if that ever matters.
-  const root = git('rev-parse', '--show-toplevel').trim();
-  return root ? `local/${path.basename(root).toLowerCase()}` : null;
+  return top ? `local/${path.basename(top).toLowerCase()}${own}` : null;
 }
 
 // The single on/off switch every later presence step gates on (P10-S03, D-039): dark unless BOTH

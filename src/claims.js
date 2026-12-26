@@ -1,7 +1,8 @@
 // Step claims over git refs — "is anyone mid-flight on this step?", answered by the project's own
 // remote with no server. (P18-S01, D-082, CONTRACTS §Claims; research 03 §2.2–§2.6, §6, §7)
 //
-// The ref is refs/claims/<STEP-ID> and its value is a UNIQUE PARENTLESS COMMIT over the empty tree.
+// The ref is refs/claims/<STEP-ID> — or refs/claims-in/<refKey>/<STEP-ID> for a project in a subfolder of its
+// repo (P33-S11, §Project key) — and its value is a UNIQUE PARENTLESS COMMIT over the empty tree.
 // Both halves are load-bearing:
 //   - a commit, not a blob: GitHub answers `fatal error in commit_refs` for a blob-valued ref (§2.3).
 //   - parentless and payload-unique: a ref valued by a commit from the project's own history is
@@ -31,7 +32,9 @@ const REJECTED = /!\s*\[(?:remote\s+)?rejected\]/i;
 // on a delete is the host saying no (a ruleset, a hook), which says nothing about who holds the claim.
 const LEASE_LOST = /!\s*\[rejected\]/i;
 
-const claimRef = (step) => `refs/claims/${String(step || '').trim()}`;
+// `refKey` is projectKey(cwd).refKey, '' for a project at its repo's top. Every export takes it from its caller:
+// left out, a subfolder project would read and write the claims of the one at the top.
+const claimRef = (step, refKey) => `refs/${refKey ? `claims-in/${refKey}` : 'claims'}/${String(step || '').trim()}`;
 
 // execFile with the sync exec's contract: resolves stdout, rejects with stdout/stderr on the error,
 // and writes `input` to stdin (commit-tree reads the claim payload there). stdin is always ended,
@@ -60,9 +63,9 @@ const output = (e) => `${(e && e.stderr) || ''}${(e && e.stdout) || ''}` || Stri
 // mechanism — `''` means "the ref must not exist" (a take), a sha means "the ref is still exactly
 // this" (a self-reclaim, P18-S03). Both are `--force-with-lease`; an unleased overwrite is banned
 // outright (§4.4), so this is the only place a claim ref is ever written.
-async function cas(cwd, { step, driver, host, ts, breaker, reason } = {}, lease = '',
+async function cas(cwd, { step, refKey, driver, host, ts, breaker, reason } = {}, lease = '',
   { exec = execAsync, timeout = CLAIM_TIMEOUT_MS, now = () => new Date().toISOString() } = {}) {
-  const ref = claimRef(step);
+  const ref = claimRef(step, refKey);
   const git = gitIn(cwd, exec, timeout);
   // The two extra lines appear on a BREAK only (P18-S04) — so a claim read back says not just who
   // holds it but that it was taken by hand, by whom, and why.
@@ -106,23 +109,23 @@ const reclaim = (cwd, payload, sha, opts) => cas(cwd, payload, String(sha || '')
 // deciding comes back `held`, not stolen. A bare `--force` stays banned even here (§4.4).
 // No reason, or no breaker to attribute it to, is no break — an unattributed force-update IS the
 // silent steal the mechanism exists to prevent, so this refuses before it touches git.
-async function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
+async function breakClaim(cwd, { step, refKey, driver, host, reason } = {}, sha, opts) {
   const why = String(reason || '').trim();
   const who = String(driver || '').trim();
   if (!why || !who) {
-    return { verdict: 'refused', ref: claimRef(step), sha: null,
+    return { verdict: 'refused', ref: claimRef(step, refKey), sha: null,
       detail: `A break needs ${who ? 'a reason' : 'an identity and a reason'} — an unattributed `
         + 'force-update is a silent steal (§4.4).' };
   }
-  return cas(cwd, { step, driver: who, host, breaker: who, reason: why }, String(sha || ''), opts);
+  return cas(cwd, { step, refKey, driver: who, host, breaker: who, reason: why }, String(sha || ''), opts);
 }
 
 // Release is a ref delete (§2.6) LEASED on the sha this run took or reclaimed (P33-S01): after a break,
 // or a second window's reclaim, the ref holds someone else's claim and the delete is refused → `lost`.
 // Any other failed delete is NOT fatal — it degrades to the stale claim of §4.3, which the holder
 // reclaims automatically on its next run. No sha → an empty lease, which git refuses on a live ref.
-async function release(cwd, step, sha, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
-  const ref = claimRef(step);
+async function release(cwd, step, sha, { refKey, exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+  const ref = claimRef(step, refKey);
   try {
     await gitIn(cwd, exec, timeout)(['push', `--force-with-lease=${ref}:${sha || ''}`, 'origin', `:${ref}`]);
     return { released: true, ref, detail: '' };
@@ -145,8 +148,8 @@ function parsePayload(body) {
 // the default refspec, so reading the PAYLOAD needs the explicit one; if that fetch fails we still
 // name the sha rather than going silent — a refusal must say what it saw (INV-7).
 // Three answers: the claim · `null` = no claim · `{ unreachable: true, step, ref }` = could not read.
-async function holder(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
-  const ref = claimRef(step);
+async function holder(cwd, step, { refKey, exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+  const ref = claimRef(step, refKey);
   const git = gitIn(cwd, exec, timeout);
   let sha = '';
   try {

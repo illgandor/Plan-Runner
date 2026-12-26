@@ -57,11 +57,18 @@ test('a git repo with NO origin reports as local/<repo-root-name>, not null', ()
   assert.strictEqual(projectId('.', { exec }), 'local/my widget app');
 });
 
-test('the local fallback never spawns rev-parse when an origin exists', () => {
-  const calls = [];
-  const exec = (_bin, args) => { calls.push(args[0]); return 'git@github.com:a/b.git'; };
-  assert.strictEqual(projectId('.', { exec }), 'github.com/a/b');
-  assert.deepStrictEqual(calls, ['remote'], 'one git call on the happy path, as before');
+// P33-S11 (§Project key): a subfolder project is `<id>#<key>`; at the repo's top the id is today's string.
+test('a project in a subfolder adds its key to the id, and one at the top adds nothing', () => {
+  const at = (shown, origin = 'git@github.com:a/b.git\n') => projectId('.', { exec: (_bin, args) => {
+    if (args[0] !== 'remote') return `C:/repos/B\n${shown}\n`;
+    if (!origin) throw new Error("error: No such remote 'origin'");
+    return origin;
+  } });
+  assert.strictEqual(at(''), 'github.com/a/b');
+  assert.strictEqual(at('Web App/'), 'github.com/a/b#web app');
+  assert.strictEqual(at('apps/web/'), 'github.com/a/b#apps/web');
+  assert.strictEqual(at('', null), 'local/b');
+  assert.strictEqual(at('api/', null), 'local/b#api');
 });
 
 // P10-S03: the on/off switch. Dark unless BOTH url and token are set (D-039) — this is the guard

@@ -15,6 +15,7 @@ const { createSettings } = require('./settings');
 const { formId } = require('./replay');
 const { validate } = require('../panel/forms');
 const { nothingToBreak } = require('../../src/claims');
+const { projectKey } = require('../../src/project-key');
 
 const ENGINES = ['claude', 'codex'];
 const ACCOUNT_FORMS = new Set(['presenceToken', 'updateNow']); // answered with no project focused
@@ -281,10 +282,11 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     const why = validate('breakClaim', m);
     if (why) return post({ kind: 'form', form: 'breakClaim', text: why });
     const step = String(m.step).trim(), reason = String(m.reason).trim();
-    const h = await d.claims.holder(p, step);
+    const { refKey } = projectKey(p);
+    const h = await d.claims.holder(p, step, { refKey });
     const none = nothingToBreak(step, h);
     if (none) return info(none);
-    breaks.set(p, { step, reason, h });
+    breaks.set(p, { step, refKey, reason, h });
     const lane = projects.project(projects.record(p)).lane;
     post({ kind: 'form', form: 'breakClaimConfirm', text: `Break the claim on ${step}? Held by ${held(h)}. `
       + `It will be reattributed to you (${lane || 'no lane set'}) with your reason: ${reason}` });
@@ -294,8 +296,8 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     const b = breaks.get(p);
     breaks.delete(p);
     if (!b) return;
-    const { step, reason, h } = b;
-    const res = await d.claims.breakClaim(p, { step, driver: projects.project(projects.record(p)).lane,
+    const { step, refKey, reason, h } = b;
+    const res = await d.claims.breakClaim(p, { step, refKey, driver: projects.project(projects.record(p)).lane,
       host: os.hostname(), reason }, h.sha);
     const msg = res.verdict === 'taken'
       ? `Broke the claim on ${step} (was ${held(h)}) — you hold it now. Reason: ${reason}`

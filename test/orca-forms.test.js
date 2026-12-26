@@ -87,7 +87,7 @@ test('break claim: command → form → holder shown → confirm breaks on the s
   await r.say({ type: 'form', form: 'breakClaimConfirm' });
   assert.strictEqual(r.breaks.length, 1);
   assert.deepStrictEqual({ ...r.breaks[0], host: undefined },
-    { step: 'P18-S04', driver: 'tyler', reason: 'reno is away', sha: 'abc123', host: undefined });
+    { step: 'P18-S04', refKey: '', driver: 'tyler', reason: 'reno is away', sha: 'abc123', host: undefined });
   assert.ok(r.posts.some((x) => x.kind === 'info' && /Broke the claim on P18-S04/.test(x.text)));
   assert.deepStrictEqual(r.replayed(), []);
   await r.say({ type: 'form', form: 'breakClaimConfirm' });
