@@ -211,7 +211,8 @@ async function breakClaimCommand() {
   })) || '').trim();
   if (!step) return;                                   // dismissed — a break is never assumed
   const h = await claims.holder(p.path, step);
-  if (!h) return void vscode.window.showInformationMessage(`No claim on ${step} — nothing to break.`);
+  const none = claims.nothingToBreak(step, h);
+  if (none) return void vscode.window.showInformationMessage(none);
   const held = `${h.driver || '(unknown)'} on ${h.host || '(unknown)'} since ${h.ts || '(unknown)'}`;
   const reason = ((await vscode.window.showInputBox({ title: `Break the claim on ${step}`,
     prompt: `Held by ${held}. Why are you breaking it?`,

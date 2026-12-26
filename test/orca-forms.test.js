@@ -106,6 +106,14 @@ test('a cancelled confirm forgets the pending break; no claim → said, no confi
   assert.ok(none.posts.some((x) => x.kind === 'info' && /No claim on P18-S04/.test(x.text)));
 });
 
+test('break offline names the remote, never "no claim", and asks for no confirm (P33-S01)', async () => {
+  const r = await rig({ name: 'tyler', holder: { unreachable: true, ref: 'refs/claims/P18-S04' } });
+  await r.say({ type: 'form', form: 'breakClaim', step: 'P18-S04', reason: 'x' });
+  assert.ok(!r.forms().some((f) => f.form === 'breakClaimConfirm'));
+  assert.ok(r.posts.some((x) => x.kind === 'info' && /Could not reach the remote/.test(x.text)));
+  assert.ok(!r.posts.some((x) => /No claim on/.test(x.text || '')));
+});
+
 test('a laned project with no name gets the lane form, not a refused start', async () => {
   const r = await rig({ laned: true, name: '' });
   await r.say({ type: 'start' });

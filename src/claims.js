@@ -27,6 +27,10 @@ const CLAIM_TIMEOUT_MS = 20000;
 // Exit ≠ 0 with no marker is infrastructure (offline, auth, no origin) → `unreachable`, not `held`.
 const REJECTED = /!\s*\[(?:remote\s+)?rejected\]/i;
 
+// A lease git itself refused, seen on a release. Narrower than REJECTED on purpose: `[remote rejected]`
+// on a delete is the host saying no (a ruleset, a hook), which says nothing about who holds the claim.
+const LEASE_LOST = /!\s*\[rejected\]/i;
+
 const claimRef = (step) => `refs/claims/${String(step || '').trim()}`;
 
 // execFile with the sync exec's contract: resolves stdout, rejects with stdout/stderr on the error,
@@ -113,15 +117,18 @@ async function breakClaim(cwd, { step, driver, host, reason } = {}, sha, opts) {
   return cas(cwd, { step, driver: who, host, breaker: who, reason: why }, String(sha || ''), opts);
 }
 
-// Release is a plain ref delete (§2.6). A failed delete is NOT fatal — it degrades to the stale
-// claim of §4.3, which the holder reclaims automatically on its next run.
-async function release(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
+// Release is a ref delete (§2.6) LEASED on the sha this run took or reclaimed (P33-S01): after a break,
+// or a second window's reclaim, the ref holds someone else's claim and the delete is refused → `lost`.
+// Any other failed delete is NOT fatal — it degrades to the stale claim of §4.3, which the holder
+// reclaims automatically on its next run. No sha → an empty lease, which git refuses on a live ref.
+async function release(cwd, step, sha, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
   const ref = claimRef(step);
   try {
-    await gitIn(cwd, exec, timeout)(['push', 'origin', `:${ref}`]);
+    await gitIn(cwd, exec, timeout)(['push', `--force-with-lease=${ref}:${sha || ''}`, 'origin', `:${ref}`]);
     return { released: true, ref, detail: '' };
   } catch (e) {
-    return { released: false, ref, detail: output(e) };
+    const detail = output(e);
+    return { released: false, ...(LEASE_LOST.test(detail) && { lost: true }), ref, detail };
   }
 }
 
@@ -137,13 +144,14 @@ function parsePayload(body) {
 // `ls-remote` needs no fetch, no working tree and no checkout (~0.25s, §2.5). Claim refs are outside
 // the default refspec, so reading the PAYLOAD needs the explicit one; if that fetch fails we still
 // name the sha rather than going silent — a refusal must say what it saw (INV-7).
+// Three answers: the claim · `null` = no claim · `{ unreachable: true, step, ref }` = could not read.
 async function holder(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS } = {}) {
   const ref = claimRef(step);
   const git = gitIn(cwd, exec, timeout);
   let sha = '';
   try {
     sha = ((await git(['ls-remote', 'origin', ref])).split(/\s/)[0] || '').trim();
-  } catch { return null; }
+  } catch { return { unreachable: true, step, ref }; }
   if (!sha) return null; // the claim was released between the rejection and this read
   let body = '';
   try {
@@ -153,4 +161,10 @@ async function holder(cwd, step, { exec = execAsync, timeout = CLAIM_TIMEOUT_MS 
   return { step, ref, sha, ...parsePayload(body) };
 }
 
-module.exports = { take, reclaim, breakClaim, release, holder, claimRef, EMPTY_TREE, CLAIM_TIMEOUT_MS };
+// Why a break stops at the holder read, or null when there is a claim to break. One wording, both shells.
+function nothingToBreak(step, h) {
+  if (!h) return `No claim on ${step} — nothing to break.`;
+  return h.unreachable ? `Could not reach the remote to read the claim on ${step} — nothing was broken.` : null;
+}
+
+module.exports = { take, reclaim, breakClaim, release, holder, nothingToBreak, claimRef, EMPTY_TREE, CLAIM_TIMEOUT_MS };

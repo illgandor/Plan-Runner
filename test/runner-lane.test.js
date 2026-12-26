@@ -130,7 +130,7 @@ const SHARED = (body) => `${body}\n\n## Board — PLAN-18 (active)\nDrivers: tyl
 function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: true, behind: false },
   to = 'none', holder = null, reclaimVerdict = 'taken' } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
-  const log = [], takes = [], releases = [], reclaims = [], statuses = [];
+  const log = [], takes = [], releases = [], reclaims = [], statuses = [], shas = [];
   const out = { done: null };
   const orig = {};
   for (const k of ['start', 'stop', 'interrupt', 'currentSessionId', 'defaultSend']) orig[k] = session[k];
@@ -150,7 +150,7 @@ function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: tr
   r.gitCheck = () => git;
   r.claims = {
     take: (cwd, payload) => { log.push('take'); takes.push(payload); return { verdict, ref: 'r', sha: 's', detail: '' }; },
-    release: (cwd, step) => { log.push('release'); releases.push(step); return { released: true, ref: 'r' }; },
+    release: (cwd, step, sha) => { log.push('release'); releases.push(step); shas.push(sha); return { released: true, ref: 'r' }; },
     holder: () => { log.push('holder'); return holder; },
     reclaim: (cwd, payload, sha) => {
       log.push('reclaim'); reclaims.push({ ...payload, sha });
@@ -159,7 +159,7 @@ function claimHarness(p, t, { verdict = 'taken', git = { clean: true, pushed: tr
   };
   r.on('done', (d) => { out.done = d; });
   r.on('status', (s) => statuses.push(s));
-  return { r, log, takes, releases, reclaims, statuses, out,
+  return { r, log, takes, releases, reclaims, statuses, shas, out,
     restore: () => { for (const k of Object.keys(orig)) session[k] = orig[k]; } };
 }
 
@@ -293,6 +293,7 @@ test('my own dead run\'s claim is reclaimed silently, leased on the sha just obs
       'same driver + same host = no ambiguity to resolve, so no human and no refusal');
     assert.equal(h.reclaims[0].sha, 'dead5ee', 'the lease is the sha THIS read saw, so a racer still wins');
     assert.equal(h.reclaims[0].driver, 'tyler');
+    assert.deepEqual(h.shas, ['s2'], 'released under the RECLAIMED sha, not the dead run\'s');
     assert.ok(h.statuses.every((s) => !/unclaimed/.test(s.detail || '')), 'silent beyond the run log');
   } finally { h.restore(); }
 });
@@ -332,6 +333,69 @@ test('a markerless failure runs the step UNCLAIMED and says so', async (t) => {
       'silence is the one unacceptable answer (INV-7)');
     assert.deepEqual(h.releases, [], 'it never held one, so it has nothing to give back');
   } finally { h.restore(); }
+});
+
+test('held, then the holder read fails → refused like an unnamed holder, as before', async (t) => {
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
+  const h = claimHarness(p, t, { verdict: 'held', holder: { unreachable: true, step: 'P18-S03', ref: 'r' } });
+  try {
+    h.r.start();
+    await tick(t, 0);
+    assert.equal(h.r._claim.holder, null);
+    assert.equal(h.out.done.detail, 'P18-S03 is claimed by another driver. Not starting.');
+  } finally { h.restore(); }
+});
+
+test('a Stop during the release keeps its own status — no late "changed hands" line', async (t) => {
+  const p = tempProject(SHARED('NEXT: P18-S03'), 'tyler');
+  const h = claimHarness(p, t);
+  try {
+    h.r.claims.release = () => { h.r.abort(); return { released: false, lost: true }; };
+    h.r.start();
+    await tick(t, 0);
+    assert.ok(h.statuses.every((s) => !/changed hands/.test(s.detail || '')));
+  } finally { h.restore(); }
+});
+
+// ---- P33-S01: a claim is released only by its holder. Real git and the real claims module: the
+// other driver breaks the claim while the first run's session is live, then that run finishes. ----
+test('a live claim broken by another driver survives the first run\'s finish, and the run says so', async () => {
+  const claims = require('../src/claims');
+  const { execFileSync } = require('child_process');
+  const p = tempProject(SHARED('NEXT: P33-S01'), 'tyler');
+  const origin = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-origin-'));
+  const git = (...a) => execFileSync('git', a, { cwd: p.path, stdio: 'pipe' });
+  git('init', '-q', '--bare', origin);
+  git('init', '-q');
+  git('config', 'user.email', 't@example.com');
+  git('config', 'user.name', 'T');
+  git('remote', 'add', 'origin', origin);
+  const { restore } = fakeSession();
+  try {
+    const r = new Runner(p);
+    r.finalizeMs = 0;
+    r.gitCheck = () => ({ clean: true, pushed: true, behind: false });
+    const details = [];
+    r.on('status', (s) => details.push(s.detail || ''));
+    let broke;
+    session.start = (args, hooks) => {
+      claims.holder(p.path, 'P33-S01')
+        .then((h) => claims.breakClaim(p.path, { step: 'P33-S01', driver: 'reno', host: 'renobox', reason: 'stuck' }, h.sha))
+        .then((b) => {
+          broke = b;
+          fs.writeFileSync(path.join(p.path, 'PROGRESS.md'), '## ▶ NEXT STEP\nNEXT: none\n');
+          hooks.send('session:message', { msg: { type: 'result' } });
+        });
+      return {};
+    };
+    const done = new Promise((resolve) => r.on('done', resolve));
+    r.start();
+    assert.equal((await done).state, 'done');
+    assert.equal(broke.verdict, 'taken', broke.detail);
+    const left = await claims.holder(p.path, 'P33-S01');
+    assert.deepEqual({ sha: left && left.sha, driver: left && left.driver }, { sha: broke.sha, driver: 'reno' });
+    assert.equal(details.filter((d) => /claim on P33-S01 changed hands .* left alone/.test(d)).length, 1);
+  } finally { restore(); }
 });
 
 // ---- P28-S01: claim only on a shared project, by the bare step id (§Claim scope, D-125) ----

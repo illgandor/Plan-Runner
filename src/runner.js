@@ -622,17 +622,22 @@ class Runner extends EventEmitter {
     const stepId = adaptive.leadingStepId(pointer);
     if (!stepId || !this.project.lane || !this._shared()) return null;
     const me = { step: stepId, driver: this.project.lane, host: os.hostname() };
+    // An unreadable holder is refused like an absent one: somebody has the ref, we cannot say who.
+    const holder = async () => {
+      const h = await this.claims.holder(this.project.path, stepId);
+      return h && h.unreachable ? null : h;
+    };
     let res = await this.claims.take(this.project.path, me);
     if (res.verdict === 'held') {
       // Only a rejection makes a read worth its 422 ms — and WHO holds it is what splits the stale
       // case in two (§4.3). Same driver AND same host = our own dead run, so reclaim it: automatic,
       // no wait, no ceremony, leased on the sha just observed. Anything else is the other driver's.
-      let h = await this.claims.holder(this.project.path, stepId);
+      let h = await holder();
       if (h && h.driver === me.driver && h.host === me.host) {
         res = await this.claims.reclaim(this.project.path, me, h.sha);
         // A lost lease means it really did change hands since that read — re-read, so the refusal
         // names whoever holds it now instead of naming us.
-        h = res.verdict === 'held' ? await this.claims.holder(this.project.path, stepId) : null;
+        h = res.verdict === 'held' ? await holder() : null;
       }
       res = { ...res, holder: h };
     }
@@ -645,12 +650,18 @@ class Runner extends EventEmitter {
   // may do. Never on abort/stop/_finish either — an aborted step leaves uncommitted local work, and
   // releasing would invite the other driver onto a step whose predecessor's edits are on a dead
   // laptop. Self-reclaim is the recovery path and needs no help.
+  // Leased on the sha this run took (P33-S01): a claim broken or reclaimed meanwhile is left alone, and
+  // said so — unless a Stop landed during the push, whose status must stand.
   async _releaseClaim(pointer) {
     const c = this._claim;
     const stepId = adaptive.leadingStepId(pointer);
     this._claim = null;
     if (!c || c.verdict !== 'taken' || c.step !== stepId) return;
-    await this.claims.release(this.project.path, stepId);
+    const gen = this._gen;
+    const res = await this.claims.release(this.project.path, stepId, c.sha);
+    if (res && res.lost && gen === this._gen)
+      this.emit('status', { state: 'running', step: stepId,
+        detail: `The claim on ${stepId} changed hands during this run and was left alone.` });
   }
 
   // Does the board's roster line name two or more drivers? Unreadable reads as solo.

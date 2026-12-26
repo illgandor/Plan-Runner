@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { take, reclaim, breakClaim, release, holder, claimRef, EMPTY_TREE } = require('../src/claims');
+const { take, reclaim, breakClaim, release, holder, nothingToBreak, claimRef, EMPTY_TREE } = require('../src/claims');
 
 // A fake git: records every argv, and answers per-subcommand. `push` answers throw like
 // execFileSync does — non-zero exit, message on stderr.
@@ -152,15 +152,20 @@ test('take returns exactly one of taken / held / unreachable, always with the re
   }
 });
 
-test('release push-deletes the ref, and a failed delete is not fatal', async () => {
+test('release push-deletes the ref under a lease, and a failed delete is not fatal', async () => {
   const { exec, calls } = fakeGit({ push: ' - [deleted]  refs/claims/P18-S01\n' });
-  assert.deepStrictEqual(await release('/repo', 'P18-S01', { exec }),
+  assert.deepStrictEqual(await release('/repo', 'P18-S01', 'fee003a', { exec }),
     { released: true, ref: 'refs/claims/P18-S01', detail: '' });
-  assert.deepStrictEqual(calls[0].args, ['push', 'origin', ':refs/claims/P18-S01']);
+  assert.deepStrictEqual(calls[0].args, ['push', '--force-with-lease=refs/claims/P18-S01:fee003a', 'origin', ':refs/claims/P18-S01']);
 
   const dead = fakeGit({ push: rejection('fatal: unable to access\n') });
-  const r = await release('/repo', 'P18-S01', { exec: dead.exec });
+  const r = await release('/repo', 'P18-S01', 'fee003a', { exec: dead.exec });
   assert.strictEqual(r.released, false, 'degrades to a stale claim (§4.3), never a throw');
+  assert.ok(!r.lost, 'offline is not a changed hand');
+
+  const refused = fakeGit({ push: rejection(' ! [remote rejected] refs/claims/P18-S01 (deletion prohibited)\n') });
+  assert.ok(!(await release('/repo', 'P18-S01', 'fee003a', { exec: refused.exec })).lost,
+    'the host refusing a delete says nothing about who holds the claim');
 });
 
 test('holder names the driver, host and ts from the payload', async () => {
@@ -179,17 +184,28 @@ test('holder names the driver, host and ts from the payload', async () => {
     'claim refs are outside the default refspec, so the payload needs the explicit one');
 });
 
-test('holder is null when the claim vanished, and survives an unreadable payload', async () => {
+test('holder is null when the claim vanished, unreachable when offline, and survives an unreadable payload', async () => {
   const gone = fakeGit({ 'ls-remote': '\n' });
   assert.strictEqual(await holder('/repo', 'P18-S01', { exec: gone.exec }), null);
 
   const dead = fakeGit({ 'ls-remote': Object.assign(new Error('offline'), { stderr: '' }) });
-  assert.strictEqual(await holder('/repo', 'P18-S01', { exec: dead.exec }), null);
+  const off = await holder('/repo', 'P18-S01', { exec: dead.exec });
+  assert.deepStrictEqual(off, { unreachable: true, step: 'P18-S01', ref: 'refs/claims/P18-S01' });
 
   const partial = fakeGit({ 'ls-remote': 'fee003a\trefs/claims/P18-S01', fetch: new Error('no such ref') });
   assert.deepStrictEqual(await holder('/repo', 'P18-S01', { exec: partial.exec }), {
     step: 'P18-S01', ref: 'refs/claims/P18-S01', sha: 'fee003a', driver: null, host: null, ts: null,
   }, 'the sha alone still identifies the claim');
+});
+
+// P33-S01: Break used to say "No claim … nothing to break" with the network down. extension.js cannot be
+// required here (it needs the vscode host), so its half is the source check; Orca's is in orca-forms.
+test('Break offline names the remote, and VS Code says it', async () => {
+  assert.match(nothingToBreak('P18-S01', { unreachable: true }), /Could not reach the remote/);
+  assert.match(nothingToBreak('P18-S01', null), /No claim on P18-S01/);
+  assert.strictEqual(nothingToBreak('P18-S01', { sha: 'fee003a', driver: null }), null);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'extension.js'), 'utf8');
+  assert.match(src, /const none = claims\.nothingToBreak\(step, h\);\s*if \(none\) return void vscode\.window\.show\w+\(none\);/);
 });
 
 // The two structural invariants of the module, asserted the way presence.test.js asserts the
@@ -228,6 +244,12 @@ test('real git: take → held → holder → release on a scratch bare origin (d
   const h = await holder(work, 'P30-S04');
   assert.deepStrictEqual({ sha: h.sha, driver: h.driver, host: h.host, ts: h.ts },
     { sha: first.sha, driver: 'tyler', host: 'box', ts: '2026-12-20T00:00:00Z' });
-  assert.strictEqual((await release(work, 'P30-S04')).released, true);
+  // P33-S01: a break moves the ref, so the first holder's sha no longer deletes it.
+  const broke = await breakClaim(work, { step: 'P30-S04', driver: 'reno', host: 'renobox', reason: 'stuck' }, first.sha);
+  const late = await release(work, 'P30-S04', first.sha);
+  assert.deepStrictEqual({ released: late.released, lost: late.lost }, { released: false, lost: true }, late.detail);
+  assert.strictEqual((await release(work, 'P30-S04')).released, false, 'no sha never deletes a live claim');
+  assert.strictEqual((await holder(work, 'P30-S04')).driver, 'reno');
+  assert.strictEqual((await release(work, 'P30-S04', broke.sha)).released, true);
   assert.strictEqual(await holder(work, 'P30-S04'), null);
 });

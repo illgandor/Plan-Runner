@@ -14,6 +14,7 @@ const { writeChunk } = require('./attach');
 const { createSettings } = require('./settings');
 const { formId } = require('./replay');
 const { validate } = require('../panel/forms');
+const { nothingToBreak } = require('../../src/claims');
 
 const ENGINES = ['claude', 'codex'];
 const ACCOUNT_FORMS = new Set(['presenceToken', 'updateNow']); // answered with no project focused
@@ -270,7 +271,8 @@ function createRouter({ orca, projects, post, send = post, version = '', log = c
     if (why) return post({ kind: 'form', form: 'breakClaim', text: why });
     const step = String(m.step).trim(), reason = String(m.reason).trim();
     const h = await d.claims.holder(p, step);
-    if (!h) return info(`No claim on ${step} — nothing to break.`);
+    const none = nothingToBreak(step, h);
+    if (none) return info(none);
     breaks.set(p, { step, reason, h });
     const lane = projects.project(projects.record(p)).lane;
     post({ kind: 'form', form: 'breakClaimConfirm', text: `Break the claim on ${step}? Held by ${held(h)}. `
