@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const session = require('../src/session');
 const { Runner, gitState, trunkRef, flush, tick } = require('./helpers/async-runner');
+const { measure, ROWS } = require('../scripts/subfolder-smoke');
 
 function tempProject(step) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-fresh-'));
@@ -333,4 +334,35 @@ test('auto-pull: a Stop during the pull starts nothing', async () => {
     assert.strictEqual(f.calls.start, 0);
     assert.deepStrictEqual(notices, []);
   } finally { f.restore(); }
+});
+
+// P33-S12 (§Project key, D-169). What git itself was asked, in order: its trace names every process, and a
+// process git started has a "/" in its sid.
+async function gitCalls(run) {
+  const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plan-runner-trace-')), 'trace.json');
+  process.env.GIT_TRACE2_EVENT = log;
+  try { await run(); } finally { delete process.env.GIT_TRACE2_EVENT; }
+  return fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    .filter((e) => e.event === 'start' && !e.sid.includes('/')).map((e) => e.argv.slice(1).join(' '));
+}
+
+test('a top-level project makes exactly the git calls it made before P33-S12; a key adds `-- .` and nothing else', async () => {
+  const { mine } = twoClones();
+  const status = 'status --porcelain', ahead = 'rev-list --count @{u}..HEAD', behind = 'rev-list --count HEAD..@{u}';
+  const calls = (o) => gitCalls(() => gitState(mine, o));
+  assert.deepStrictEqual(await calls(), [status, 'fetch --quiet', ahead, behind]);
+  assert.deepStrictEqual(await calls({ fetch: false }), [status, ahead, behind]);
+  assert.deepStrictEqual(await calls({ fetch: false, stepEnd: true }), [status, ahead, behind]);
+  const laned = await calls({ fetch: false, laned: true });
+  assert.deepStrictEqual(laned.slice(0, 3), [status, ahead, behind]);
+  assert.ok(!laned.some((c) => c.includes('-- .')), laned.join(' | '));
+  assert.deepStrictEqual(await calls({ fetch: false, key: 'api' }), [`${status} -- .`, ahead, behind]);
+  assert.deepStrictEqual(await calls({ fetch: false, key: 'api', stepEnd: true }), [`${status} -- .`, `${ahead} -- .`, behind]);
+});
+
+// Two projects in one real repo, the real runner (scripts/subfolder-smoke.js).
+test('at Start a neighbour\'s unsaved file stops nothing; its unpushed commit still means diverged; the project\'s own file stops it', async () => {
+  const rows = await measure(ROWS.filter((r) => ['4a', '4b', '4e', '4f'].includes(r.n)));
+  assert.strictEqual(rows.length, 4);
+  for (const r of rows) assert.ok(r.ok, `${r.n} ${r.name}: ${r.error || r.saw}`);
 });

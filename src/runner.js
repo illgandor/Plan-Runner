@@ -38,13 +38,17 @@ const { logRejection } = require('./rejections');
 // does the branch have an upstream, its name, and how many commits the trunk (`trunk`, a trunkRef)
 // has that HEAD lacks (0 when it is absent). Same one fetch; a solo call runs no extra git command.
 // Async (P30-S04): a 20 s fetch on a dead network stalls this project's loop, never the process.
+// `key` (§Project key, P33-S12): with one, `clean` asks about the project's folder only, and so does
+// `pushed` when a step ends (`stepEnd`). At Start `pushed` stays whole-branch: a neighbour's unpushed
+// commit in a clone that is behind means diverged, and then no fast-forward pull can work.
 const execFileP = promisify(execFile);
 
-async function gitState(cwd, { fetch = true, laned = false } = {}) {
+async function gitState(cwd, { fetch = true, laned = false, key = '', stepEnd = false } = {}) {
   const git = async (args, opts) => (await execFileP('git', args,
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts })).stdout.trim();
+  const own = key ? ['--', '.'] : []; // cwd is the project folder
   try {
-    const clean = (await git(['status', '--porcelain'])) === '';
+    const clean = (await git(['status', '--porcelain', ...own])) === '';
     // Refresh the remote-tracking ref so `behind` reflects the remote NOW, not whenever someone
     // last fetched. Never prompt for credentials (an unattended run must not block on a password
     // dialog) and never hang the extension host on a dead network — a failed fetch just falls
@@ -57,7 +61,7 @@ async function gitState(cwd, { fetch = true, laned = false } = {}) {
     }
     let pushed = true, behind = false, upstream = true;
     try {
-      pushed = (await git(['rev-list', '--count', '@{u}..HEAD'])) === '0';
+      pushed = (await git(['rev-list', '--count', '@{u}..HEAD', ...(stepEnd ? own : [])])) === '0';
       behind = (await git(['rev-list', '--count', 'HEAD..@{u}'])) !== '0';
     } catch { pushed = true; behind = false; upstream = false; } // no upstream → n/a
     if (!laned) return { clean, pushed, behind };
@@ -509,6 +513,13 @@ class Runner extends EventEmitter {
   _runStep(stepId, report) { return this._runStepAsync(stepId, report).catch(logRejection('runner._runStep')); }
   _advance(stepId, gen) { return this._advanceAsync(stepId, gen).catch(logRejection('runner._advance')); }
 
+  // The git check, told which project this is. A project at its repo's top has no key and makes the call it
+  // always made (D-169). A key that cannot be read counts as none: the whole repo is asked about, never less.
+  _checkGit(...opts) {
+    const { key } = projectKey(this.project.path);
+    return this.gitCheck(this.project.path, ...(key ? [{ ...opts[0], key }] : opts));
+  }
+
   // Async since P30-S04 (git and claims are network calls). `gen` is the stale-callback guard every
   // other async edge uses: a stop/abort during an await bumps it in _finish, so the loop that resumes
   // after the await must not start anything.
@@ -533,7 +544,7 @@ class Runner extends EventEmitter {
     // the owner to a command that cannot work (P14-S05).
     // Laned only (P26-S02, D-118) — a solo project makes exactly today's call and nothing more.
     let laned = isLaned(this.project.path);
-    let fresh = await (laned ? this.gitCheck(this.project.path, { laned: true }) : this.gitCheck(this.project.path));
+    let fresh = await (laned ? this._checkGit({ laned: true }) : this._checkGit());
     if (gen !== this._gen) return; // stopped while the fetch ran
     let pullError = '';
     if (fresh.behind && fresh.pushed && fresh.clean) {
@@ -543,7 +554,7 @@ class Runner extends EventEmitter {
       else {
         this.emit('notice', { text: `Pulled ${pull.pulled} commit${pull.pulled === 1 ? '' : 's'}` });
         laned = isLaned(this.project.path); // the pull may have brought the lanes in
-        fresh = await this.gitCheck(this.project.path, laned ? { laned: true, fetch: false } : { fetch: false });
+        fresh = await this._checkGit(laned ? { laned: true, fetch: false } : { fetch: false });
         if (gen !== this._gen) return;
       }
     }
@@ -1124,7 +1135,7 @@ ${this._lastText}`);
     // fetch:false — `clean` and `pushed` are both LOCAL questions, and gitState's fetch is a
     // network call that would cost up to 20s at every step boundary for nothing. Staleness is
     // checked in _runNext, where it actually matters. After each await, a bumped gen = aborted.
-    const g = await this.gitCheck(this.project.path, { fetch: false });
+    const g = await this._checkGit({ fetch: false, stepEnd: true });
     if (gen !== this._gen) return;
     if (!g.clean || !g.pushed) {
       this.needsYou = true;

@@ -16,7 +16,7 @@ const lanes = require('../src/lanes');
 const presence = require('../src/presence');
 const { projectId } = require('../src/presence-id');
 const { readPointer } = require('../src/progress');
-const { Runner, gitState, pullFfOnly } = require('../src/runner');
+const { Runner } = require('../src/runner');
 
 const API = 'api', WEB = 'web app';
 const S1 = 'P01-S01', S2 = 'P01-S02';
@@ -73,11 +73,10 @@ const scratch = (dir, text = 'half-done work\n') => fs.writeFileSync(path.join(d
 
 // The real Runner on one project until it ends, needs a person, or would start a session. `work(cwd)` plays
 // the agent's turn; without it the run is aborted where the session would start, so its claim stays.
-// `opts.git` replaces the two git checks, for a row that tries a rule src/ does not have yet.
 const live = new Map();
 Object.assign(session, { defaultSend() {}, interrupt() {}, currentSessionId: () => 'stub', stop() {}, chat() {},
   start(args, hooks) { live.get(args.id)(args, hooks); return {}; } });
-async function drive(cwd, lane, { host = `pc-${lane}`, work = null, git = null } = {}) {
+async function drive(cwd, lane, { host = `pc-${lane}`, work = null } = {}) {
   const real = os.hostname;
   os.hostname = () => host; // the claim's `host`; rows run one at a time
   try {
@@ -85,7 +84,6 @@ async function drive(cwd, lane, { host = `pc-${lane}`, work = null, git = null }
       const r = new Runner({ id: `${cwd}#${lane}#${host}`, path: cwd, name: path.basename(cwd), lane, engine: 'claude',
         model: '(default)', effort: '(default)', mode: 'auto' });
       r.finalizeMs = 0;
-      if (git) r.gitCheck = git;
       const res = { said: [], notices: [], sessions: [] };
       const end = (state, detail) => { if (!res.end) resolve(Object.assign(res, { end: state, detail })); };
       live.set(r.id, async (args, hooks) => {
@@ -166,6 +164,24 @@ const ROWS = [
     } });
     return { ok: r.end === 'done', saw: r.detail };
   } },
+  { n: '4e', name: "A neighbour's unpushed commit, at Start, behind the remote (diverged)", async run(s) {
+    scratch(s.dir('b', API)); land(s.dir('b', API), 'news');
+    scratch(s.dir('a', WEB)); commit(s.dir('a', WEB), 'web app: not pushed yet');
+    const r = await drive(s.dir('a', API), 'bo');
+    return { ok: !started(r) && /diverged/.test(r.detail), saw: r.detail || 'starts' };
+  } },
+  { n: '4f', name: "The project's own unsaved file, at Start, behind the remote: still stops", async run(s) {
+    scratch(s.dir('b', WEB)); land(s.dir('b', WEB), 'news');
+    fs.writeFileSync(path.join(s.dir('a', API), 'wip.txt'), 'wip\n');
+    const r = await drive(s.dir('a', API), 'bo');
+    return { ok: !started(r) && !r.notices.length && /uncommitted changes/.test(r.detail), saw: r.detail };
+  } },
+  { n: '4g', name: "The project's own unsaved file, then its own unpushed commit, when a step ends: still stops", async run(s) {
+    const dirty = await drive(s.dir('a', API), 'bo', { work: async (cwd) => { await closeOut('bo')(cwd); scratch(cwd); } });
+    const ahead = await drive(s.dir('b', WEB), 'ann', { work: async (cwd) => { setNext(cwd, 'ann', 'none'); commit(cwd, 'done'); } });
+    return { ok: dirty.end === 'needs-you' && /uncommitted changes/.test(dirty.detail)
+      && ahead.end === 'needs-you' && /not pushed/.test(ahead.detail), saw: `${dirty.detail} | ${ahead.detail}` };
+  } },
   { n: '5a', name: "The other lane, on its branch", async run(s) {
     const theirs = s.dir('b', API);
     sh(s.b, 'checkout', '-q', '-b', 'bo/PLAN-01');
@@ -218,11 +234,8 @@ const ROWS = [
   } },
 ];
 
-// The rules PLAN-33 §5 froze, tried by hand before S12 and S13 build them. Not today's behaviour. R1 and R2
-// (the claim ref) are built: rows 2a to 2c run the real code. R3 runs the real id on the real server.
-const scopedGit = async (cwd, o) => ({ ...await gitState(cwd, o),
-  clean: sh(cwd, 'status', '--porcelain', '--', '.') === '',
-  pushed: sh(cwd, 'rev-list', '--count', '@{u}..HEAD', '--', '.') === '0' });
+// The rules PLAN-33 §5 froze. R1 and R2 (the claim ref), R4 and R5 (the git checks) are built and gone: rows 2a
+// to 2c and 4a to 4g run the real code. R3 runs the real id on the real server; R6 waits for S13.
 const RULES = [
   { n: 'R3', name: 'The presence id <remote>#<key>, key with a space, on the real server', async run(s) {
     const id = projectId(s.dir('a', WEB));
@@ -235,19 +248,6 @@ const RULES = [
     const seen = await presence.peers(as('bo'));
     srv.closeAllConnections(); await new Promise((r) => { srv.close(r); });
     return { ok: sent === true && seen.length === 1 && seen[0].step === S1, saw: `beat ${sent}, peers ${JSON.stringify((seen || []).map((p) => p.user))}` };
-  } },
-  { n: 'R4', name: 'Start with scoped git answers: neighbour unsaved, clone behind', async run(s) {
-    scratch(s.dir('b', API)); land(s.dir('b', API), 'news');
-    scratch(s.dir('a', WEB));
-    const r = await drive(s.dir('a', API), 'bo', { git: scopedGit });
-    return { ok: started(r), saw: started(r) ? `starts (${r.notices.join('; ')})` : r.detail };
-  } },
-  { n: 'R5', name: 'Start with scoped git answers: neighbour unpushed, clone behind (diverged)', async run(s) {
-    scratch(s.dir('b', API)); land(s.dir('b', API), 'news');
-    scratch(s.dir('a', WEB)); commit(s.dir('a', WEB), 'web app: not pushed yet');
-    const r = await drive(s.dir('a', API), 'bo', { git: scopedGit });
-    const pull = await pullFfOnly(s.dir('a', API));
-    return { ok: /diverged/.test(r.detail), saw: `${r.detail} | by hand: ${pull.error || 'pulled'}` };
   } },
   { n: 'R6', name: '<trunk>:<prefix>/PROGRESS.md, folder opened in another letter case', async run(s) {
     const show = (cwd) => {
