@@ -10,7 +10,8 @@ function isMasterPlan(dir) {
   try { return !!dir && fs.existsSync(progressPath(dir)); } catch { return false; }
 }
 
-// The current NEXT pointer, or null if unreadable / not a master-plan project.
+// The current NEXT pointer; '' for a pointer line with nothing after the colon; null if there is no
+// pointer line for this reader / unreadable / not a master-plan project (§Pointer lines).
 // `lane` (the driver's planRunner.presenceName, D-079) reads that lane's `NEXT[<lane>]:` line.
 // With no lane — or on a file with no laned pointer at all — this is byte-for-byte today's reader.
 function readPointer(dir, lane) {

@@ -67,6 +67,18 @@ test('a lane name with a regex metacharacter matches literally, not as a pattern
   assert.strictEqual(readPointer(dir, 'a+c'), null);
 });
 
+// P33-S02 (§Pointer lines): '' = the line is there and empty; null = no line for this reader.
+test('an empty pointer reads as empty, never as the next line', () => {
+  for (const eol of ['\n', '\r\n', ' \t\n']) {
+    assert.strictEqual(readPointer(fixtureDir(`NEXT:${eol}P17-S01${eol}`)), '');
+    const dir = fixtureDir(`NEXT[tyler]:${eol}NEXT[reno]: P17-S03${eol}`);
+    assert.strictEqual(readPointer(dir, 'tyler'), '');
+    assert.strictEqual(readPointer(dir, 'reno'), 'P17-S03');
+  }
+  assert.strictEqual(readPointer(fixtureDir('NEXT:')), '');
+  assert.strictEqual(readPointer(fixtureDir('no pointer\n')), null);
+});
+
 test('missing PROGRESS.md → null pointer, no throw', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-frac-'));
   assert.strictEqual(readPointer(dir, 'tyler'), null);

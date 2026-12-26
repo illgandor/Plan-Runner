@@ -120,6 +120,36 @@ test('PLAN COMPLETE is unchanged by the WAIT branch', async (t) => {
   assert.equal(plan.done.state, 'done', 'and the unchanged pointer still finishes "done", not idle');
 });
 
+// ---- P33-S02 (§Pointer lines): a broken pointer line never starts a session. ----
+// Each row's file holds a runnable step id on the very next line, which the old `\s*` ran into.
+for (const [name, body, lane, state, detail] of [
+  ['empty NEXT:', 'NEXT:\nP99-S01 — not a pointer', '', 'error', /^NEXT is empty in PROGRESS\.md —/],
+  ['empty NEXT: with spaces and CRLF', 'NEXT: \t \r\nP99-S01 — not a pointer', '', 'error', /^NEXT is empty/],
+  ['NEXT: with only a time', 'NEXT: · not before 2020-01-01T00:00Z', '', 'error', /^NEXT is empty/],
+  ['empty NEXT[lane]:', 'NEXT[tyler]:\nNEXT[reno]: P99-S01', 'tyler', 'error', /^NEXT is empty in PROGRESS\.md for lane tyler/],
+  ['bare WAIT', 'NEXT: WAIT\nP99-S01', '', 'idle', /^Waiting, no step named — .*"WAIT"/],
+  ['laned bare WAIT', 'NEXT[tyler]: WAIT\nNEXT[reno]: P99-S01', 'tyler', 'idle', /^Waiting, no step named \(lane tyler\)/],
+  ['WAIT on a person', 'NEXT: WAIT for Reno', '', 'idle', /no step named/],
+  ['WAITING …', 'NEXT: WAITING on P99-S01', '', 'idle', /no step named/],
+  ['a lane in another letter case', 'NEXT[tyler]: P99-S01\nNEXT[reno]: P99-S02', 'Tyler', 'error',
+    /lane "Tyler" — its lanes are tyler, reno\. .*to "tyler"/],
+  ['a lane not in the file', 'NEXT[tyler]: P99-S01\nNEXT[reno]: P99-S02', 'dana', 'error',
+    /lane "dana" — its lanes are tyler, reno\. .*one of them/],
+]) {
+  test(`${name} → ends ${state} with a true reason, no session`, async (t) => {
+    const { calls, done } = await run(tempProject(body, lane), t);
+    assert.equal(done && done.state, state);
+    assert.match(done.detail, detail);
+    assert.doesNotMatch(done.detail, /not a master-plan project/);
+    assert.equal(calls.start, 0, 'no session started');
+  });
+}
+
+test('WAIT <step> with words after it still names the step', async (t) => {
+  const { done } = await run(tempProject('NEXT[b]: WAIT P99-S02 — then P99-S03', 'b'), t);
+  assert.equal(done.detail, 'Waiting on P99-S02 (lane b) — no runnable step for this lane yet.');
+});
+
 // ---- P18-S02: taken after the gate, released after the handoff guard (D-083/D-084) ----
 // Its own harness: these need the pointer to actually ADVANCE (so the run reaches _advance) and a
 // single log ordered across claims and the session. `to: null` leaves the pointer alone.

@@ -22,6 +22,7 @@ const path = require('path');
 const claims = require('./claims');
 const { STEP_PROMPT, CODEX_STEP_SUFFIX, MASTER_PLAN_PROMPT } = require('./constants');
 const { readPointer, isLaned, rosterDrivers, progressPath } = require('./progress');
+const { laneNames } = require('./lanes');
 const session = require('./session');
 const engine = require('./engine');
 const adaptive = require('./adaptive');
@@ -235,7 +236,7 @@ function stopTimeReached(startedAtMs, nowMs, hhmm) {
 // (raw set). Pure; the runner strips with it wherever it reads the pointer, before any other use.
 const HOLD_CHUNK_MS = 24 * 60 * 60 * 1000; // a long hold re-arms in chunks of at most a day
 function splitNotBefore(pointer) {
-  const m = /\s+·\s+not before\s+(.*)$/i.exec(pointer || '');
+  const m = /(?:^|\s+)·\s+not before\s+(.*)$/i.exec(pointer || '');
   if (!m) return { pointer, at: null, raw: null };
   const raw = m[1].trim();
   const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(raw) ? raw.slice(0, -1) + ':00.000Z' : '';
@@ -536,9 +537,14 @@ class Runner extends EventEmitter {
     // the generic reason below is flatly WRONG here — it is a master-plan project, and it has a
     // pointer. A correct stop with a useless reason is the one outcome INV-7 forbids, so name the
     // setting that fixes it (D-087: non-solo needs an explicit planRunner.presenceName).
-    if (!next && !this.project.lane && isLaned(this.project.path))
+    const lane = String(this.project.lane || '').trim();
+    if (!next && !lane && isLaned(this.project.path))
       return this._finish('error', 'This project uses lane-qualified pointers (NEXT[<lane>]:), so it '
         + 'has more than one driver — set planRunner.presenceName to your lane name, then Start again.');
+    // §Pointer lines (P33-S02): each broken line stops with its own true reason, never a session.
+    if (next === '') return this._finish('error', 'NEXT is empty in PROGRESS.md'
+      + `${lane && isLaned(this.project.path) ? ` for lane ${lane}` : ''} — write the step it should name, then Start again.`);
+    if (next === null && lane && isLaned(this.project.path)) return this._finish('error', this._wrongLane(lane));
     if (!next) return this._finish('error', 'No NEXT pointer / PROGRESS.md — not a master-plan project');
     if (/^none/i.test(next)) return this._finish('done', `Project complete (${next})`);
     // Join wait / relay stop (research 06 §5.1–5.4): the wait is WRITTEN into the pointer, never
@@ -546,9 +552,11 @@ class Runner extends EventEmitter {
     // tags, below — D-106) and must not start. One branch covers both
     // shapes. It ENDS the run (§5.2): nothing here polls, sleeps or parks — the lane's existing idle
     // heartbeat, outside this file, is what notices the wait clearing.
-    const wait = /^WAIT\s+(\S+)/i.exec(next);
-    if (wait) return this._finish('idle', `Waiting on ${wait[1]}`
-      + (this.project.lane ? ` (lane ${this.project.lane})` : '') + ' — no runnable step for this lane yet.');
+    const wait = /^WAIT(?:ING)?\b/i.test(next);
+    const waitsOn = adaptive.leadingStepId((/^WAIT\s+(.*)/i.exec(next) || [])[1]);
+    if (wait) return this._finish('idle', (waitsOn ? `Waiting on ${waitsOn}` : 'Waiting, no step named')
+      + (this.project.lane ? ` (lane ${this.project.lane})` : '') + (waitsOn ? ' — no runnable step for this lane yet.'
+        : ` — the pointer reads "${next}"; write it as WAIT <step-id>.`));
     // Plan boundary: run master-plan ONCE to close/advance the plan (P02-S08), then re-read the
     // pointer. If master-plan already ran and the pointer is still PLAN COMPLETE (unchanged),
     // finish rather than loop. A pointer that names a step resets the guard (see _runStep).
@@ -611,6 +619,17 @@ class Runner extends EventEmitter {
       this.emit('status', { state: 'running', step: next,
         detail: `Could not reach the remote to claim ${claim.step} — running unclaimed.` });
     return this._runStep(next);
+  }
+
+  // A lane the file does not hold (P33-S02): name both sides, so a letter-case slip shows. The match
+  // itself stays exact — a near miss is never run.
+  _wrongLane(lane) {
+    let names = [];
+    try { names = laneNames(fs.readFileSync(progressPath(this.project.path), 'utf8')); } catch { /* named without */ }
+    const near = names.find((n) => n.toLowerCase() === lane.toLowerCase());
+    return `PROGRESS.md has no pointer for lane "${lane}" — its lanes are ${names.join(', ') || 'unreadable'}. `
+      + (near ? `Letter case counts: set planRunner.presenceName to "${near}"`
+        : 'Set planRunner.presenceName to one of them') + ', then Start again.';
   }
 
   // Claims (P18-S02, §Claims; scoped by P28-S01, §Claim scope, D-125). The roster line is the
